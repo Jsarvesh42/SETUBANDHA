@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Student Registration — Setubandha IKS Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-4">
+  <div class="col-md-7 col-lg-5">
+    <div class="card p-4">
+      <div class="text-center mb-3">
+        <h4 class="fw-bold mb-1">Scholar Registration</h4>
+        <p class="text-muted small mb-0">
+          Create your student account — we'll send a 6-digit OTP to verify your email.
+        </p>
+      </div>
+
+      {% if user.is_authenticated %}
+        <div class="alert alert-warning py-2 px-3 small mb-3">
+          You are currently signed in as <strong>{{ user.full_name }}</strong> ({{ user.get_role_display }}).
+          Submitting this form will sign you out and register the new student account.
+        </div>
+      {% endif %}
+
+      <form method="post" action="{% url 'accounts:register' %}">
+        {% csrf_token %}
+        {% if form.non_field_errors %}
+          <div class="alert alert-danger py-2 px-3 small">{{ form.non_field_errors }}</div>
+        {% endif %}
+        {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}
+              <div class="form-text">{{ field.help_text }}</div>
+            {% endif %}
+            {% if field.errors %}
+              <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+        <button type="submit" class="btn btn-primary w-100 py-2 fw-medium">
+          Register &amp; Send Verification OTP
+        </button>
+      </form>
+
+      <div class="text-center mt-3 small text-muted">
+        Already have an account?
+        <a href="{% url 'accounts:login' %}" class="fw-semibold text-decoration-none">Sign in</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

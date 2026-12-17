@@ -1,46 +1,50 @@
 {% extends "base.html" %}
-{% block title %}Submit Review — Setubandha Journal Portal{% endblock %}
+{% block title %}Submit Decision — Setubandha Journal Portal{% endblock %}
 
 {% block content %}
 <div class="row justify-content-center">
-  <div class="col-lg-8">
+  <div class="col-md-7 col-lg-5">
     <div class="card p-4">
-      <h4 class="fw-bold mb-1">Submit Review Feedback</h4>
+      <h4 class="fw-bold mb-1">{% if existing_review %}Update{% else %}Submit{% endif %} Decision</h4>
       <p class="text-muted small mb-3">
-        Paper: <strong>{{ submission.title }}</strong> (Reviewing <strong>v{{ latest_version.version_number }}</strong>)
+        {{ submission.get_submission_type_display }}: <strong>{{ submission.title }}</strong> (v{{ latest_version.version_number }})
       </p>
+      {% if existing_review %}
+        <div class="alert alert-info py-2 px-3 small">
+          You already submitted a decision for v{{ latest_version.version_number }}. You can update it until the scholar uploads the next version.
+        </div>
+      {% endif %}
       <form method="post"
-            data-confirm-title="Confirm Review & Decision"
-            data-confirm="Submitting this review will immediately update the paper's status, record it permanently in the audit log, and email the scholar. Are you sure?">
+            data-confirm-title="{% if existing_review %}Confirm Decision Update{% else %}Confirm Decision{% endif %}"
+            data-confirm="{% if user.is_coordinator %}{% if existing_review %}Update your final decision for v{{ latest_version.version_number }} and notify the scholar?{% else %}Submit your final decision for v{{ latest_version.version_number }} and notify the scholar?{% endif %}{% else %}{% if existing_review %}Update your decision for v{{ latest_version.version_number }} and forward it to the Admin?{% else %}Submit your decision for v{{ latest_version.version_number }} and forward it to the Admin?{% endif %}{% endif %}">
         {% csrf_token %}
-        <div class="row g-3 mb-3">
-          <div class="col-md-6">
-            <label class="form-label fw-medium">{{ form.recommendation.label }}</label>
-            {{ form.recommendation }}
-          </div>
-          <div class="col-md-2">
-            <label class="form-label fw-medium">{{ form.methodology_score.label }}</label>
-            {{ form.methodology_score }}
-          </div>
-          <div class="col-md-2">
-            <label class="form-label fw-medium">{{ form.iks_sources_score.label }}</label>
-            {{ form.iks_sources_score }}
-          </div>
-          <div class="col-md-2">
-            <label class="form-label fw-medium">{{ form.clarity_score.label }}</label>
-            {{ form.clarity_score }}
-          </div>
-        </div>
         <div class="mb-3">
-          <label class="form-label fw-medium">{{ form.comments_for_student.label }}</label>
-          {{ form.comments_for_student }}
-        </div>
-        <div class="mb-3">
-          <label class="form-label fw-medium">{{ form.confidential_notes_for_coordinator.label }}</label>
-          {{ form.confidential_notes_for_coordinator }}
+          <label class="form-label fw-medium">Decision <span class="text-danger">*</span></label>
+          <div class="row g-2">
+            {% for val, label in form.recommendation.field.choices %}
+              <div class="col-6">
+                <input type="radio"
+                       class="btn-check"
+                       name="{{ form.recommendation.html_name }}"
+                       id="dec_{{ val }}"
+                       value="{{ val }}"
+                       required
+                       {% if form.recommendation.value == val %}checked{% endif %}>
+                <label class="btn w-100 py-2 {% if val == 'approve' %}btn-outline-success{% else %}btn-outline-warning text-dark{% endif %}" for="dec_{{ val }}">
+                  {{ label }}
+                </label>
+              </div>
+            {% endfor %}
+          </div>
+          {% if form.recommendation.errors %}
+            <div class="text-danger small mt-1">{{ form.recommendation.errors }}</div>
+          {% endif %}
+          <div class="form-text">
+            Add specific revision suggestions by highlighting and commenting on the document.
+          </div>
         </div>
         <div class="d-flex gap-2">
-          <button type="submit" class="btn btn-success">Submit Review</button>
+          <button type="submit" class="btn btn-primary">{% if existing_review %}Update Decision{% else %}Submit Decision{% endif %}</button>
           <a href="{% url 'reviews:submission_detail' submission.pk %}" class="btn btn-outline-secondary">Cancel</a>
         </div>
       </form>

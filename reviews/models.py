@@ -1,31 +1,67 @@
 import os
+import zipfile
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 
+ALLOWED_MANUSCRIPT_EXTENSIONS = {".pdf", ".doc", ".docx"}
+OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 
 def validate_pdf_file(value):
-    """Ensure uploaded manuscript is a valid PDF (extension, magic bytes, <= 25 MB)."""
+    """Ensure uploaded manuscript is a valid PDF, DOC, or DOCX (extension, magic bytes, <= 25 MB)."""
     ext = os.path.splitext(value.name)[1].lower()
-    if ext != ".pdf":
-        raise ValidationError("Only PDF (.pdf) files are accepted.")
+    if ext not in ALLOWED_MANUSCRIPT_EXTENSIONS:
+        raise ValidationError("Only PDF (.pdf), Word (.docx), and legacy Word (.doc) files are accepted.")
     max_bytes = 25 * 1024 * 1024
     if value.size > max_bytes:
-        raise ValidationError("PDF file size must not exceed 25 MB.")
+        raise ValidationError("File size must not exceed 25 MB.")
     if hasattr(value, "read"):
         pos = value.tell() if hasattr(value, "tell") else 0
-        header = value.read(5)
+        header = value.read(8)
         if hasattr(value, "seek"):
             value.seek(pos)
-        if header != b"%PDF-":
-            raise ValidationError("Invalid PDF file content. Please upload a genuine PDF document.")
+
+        if ext == ".pdf":
+            if not header.startswith(b"%PDF-"):
+                raise ValidationError("Invalid PDF file content. Please upload a genuine PDF document.")
+        elif ext == ".docx":
+            if not header.startswith(b"PK\x03\x04"):
+                raise ValidationError("Invalid DOCX file content. Please upload a genuine Word (.docx) document.")
+            try:
+                with zipfile.ZipFile(value) as zf:
+                    names = set(zf.namelist())
+                    if "word/document.xml" not in names:
+                        raise ValidationError("Invalid DOCX archive. Missing Word document body.")
+            except zipfile.BadZipFile:
+                raise ValidationError("Invalid DOCX file content. Please upload a genuine Word (.docx) document.")
+            finally:
+                if hasattr(value, "seek"):
+                    value.seek(pos)
+        elif ext == ".doc":
+            if not (header.startswith(OLE2_MAGIC) or header.startswith(b"{\\rtf")):
+                raise ValidationError("Invalid DOC file content. Please upload a genuine Word (.doc) document.")
+
+
+validate_manuscript_file = validate_pdf_file
 
 
 def submission_upload_path(instance, filename):
-    """Store PDFs cleanly under media/submissions/<enrollment_or_id>/<submission_id>/v<n>.pdf."""
+    """Store manuscripts cleanly under media/submissions/<enrollment_or_id>/<submission_id>/v<n><ext>."""
     student = instance.submission.student
     folder = student.enrollment_id or f"user_{student.id}"
-    return f"submissions/{folder}/sub_{instance.submission.id}/v{instance.version_number}.pdf"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in ALLOWED_MANUSCRIPT_EXTENSIONS:
+        ext = ".pdf"
+    return f"submissions/{folder}/sub_{instance.submission.id}/v{instance.version_number}{ext}"
+
+
+def submission_preview_upload_path(instance, filename):
+    """Store auto-converted PDF preview for Word uploads."""
+    student = instance.submission.student
+    folder = student.enrollment_id or f"user_{student.id}"
+    return f"submissions/{folder}/sub_{instance.submission.id}/v{instance.version_number}_preview.pdf"
 
 
 class Submission(models.Model):
@@ -43,10 +79,19 @@ class Submission(models.Model):
         SINGLE_BLIND = "single_blind", "Single-Blind (Reviewer identity hidden from Scholar)"
         OPEN = "open", "Open Mentor-Mentee (Names visible)"
 
+    class SubmissionType(models.TextChoices):
+        RESEARCH_PAPER = "research_paper", "Research Paper"
+        GRANTHA = "grantha", "Grantha"
+
     student = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name="submissions",
+    )
+    submission_type = models.CharField(
+        max_length=25,
+        choices=SubmissionType.choices,
+        default=SubmissionType.RESEARCH_PAPER,
     )
     title = models.CharField(max_length=300)
     abstract = models.TextField(blank=True)
@@ -91,11 +136,17 @@ class Submission(models.Model):
 
 
 class SubmissionVersion(models.Model):
-    """Immutable versioned PDF upload for a Submission."""
+    """Immutable versioned document upload (.pdf, .doc, .docx) for a Submission."""
 
     submission = models.ForeignKey(Submission, on_delete=models.CASCADE, related_name="versions")
     version_number = models.PositiveIntegerField()
     pdf_file = models.FileField(upload_to=submission_upload_path, validators=[validate_pdf_file])
+    preview_pdf = models.FileField(
+        upload_to=submission_preview_upload_path,
+        blank=True,
+        null=True,
+        help_text="Auto-generated PDF preview when the uploaded manuscript is .doc or .docx.",
+    )
     google_docs_url = models.URLField(
         blank=True,
         help_text="Optional Google Docs link (e.g., https://docs.google.com/document/d/...)",
@@ -119,15 +170,37 @@ class SubmissionVersion(models.Model):
     def __str__(self):
         return f"{self.submission.title} (v{self.version_number})"
 
+    @property
+    def file_ext(self):
+        return os.path.splitext(self.pdf_file.name or "")[1].lower() or ".pdf"
+
+    @property
+    def file_format_label(self):
+        return self.file_ext.lstrip(".").upper()
+
+    @property
+    def is_pdf(self):
+        return self.file_ext == ".pdf"
+
+    @property
+    def is_docx(self):
+        return self.file_ext == ".docx"
+
+    @property
+    def is_doc(self):
+        return self.file_ext == ".doc"
+
+    @property
+    def has_pdf_preview(self):
+        return self.is_pdf or bool(self.preview_pdf and self.preview_pdf.name)
+
 
 class ReviewFeedback(models.Model):
-    """Structured review submitted by a teacher for a specific version."""
+    """Decision submitted by a reviewer or coordinator for a specific version."""
 
     class Recommendation(models.TextChoices):
-        APPROVE = "approve", "Approve / Accept"
-        MINOR_REVISIONS = "minor_revisions", "Minor Revisions"
-        MAJOR_REVISIONS = "major_revisions", "Major Revisions"
-        REJECT = "reject", "Reject"
+        APPROVE = "approve", "Approved"
+        NEEDS_REVIEW = "needs_review", "Needs Revision"
 
     SCORE_CHOICES = [(i, str(i)) for i in range(1, 6)]
 
@@ -146,7 +219,7 @@ class ReviewFeedback(models.Model):
         verbose_name="Primary / IKS Sources Score",
     )
     clarity_score = models.PositiveSmallIntegerField(choices=SCORE_CHOICES, default=3)
-    comments_for_student = models.TextField()
+    comments_for_student = models.TextField(blank=True, default="")
     confidential_notes_for_coordinator = models.TextField(
         blank=True,
         help_text="Visible only to Coordinators, never shown to the Scholar.",
@@ -218,3 +291,128 @@ class SubmissionComment(models.Model):
 
     def __str__(self):
         return f"Comment by {self.author.full_name} on {self.submission.title}"
+
+
+class PdfAnnotation(models.Model):
+    """Anchored PDF highlight, underline, strikethrough, or sticky-note pin with comment."""
+
+    class AnnotationType(models.TextChoices):
+        HIGHLIGHT = "highlight", "Highlight"
+        UNDERLINE = "underline", "Underline"
+        STRIKETHROUGH = "strikethrough", "Strikethrough"
+        PIN = "pin", "Sticky Note Pin"
+
+    class Color(models.TextChoices):
+        YELLOW = "yellow", "Yellow (Note)"
+        RED = "red", "Red (Needs Fix)"
+        GREEN = "green", "Green (Good / Verified)"
+        BLUE = "blue", "Blue (Citation / IKS Source)"
+        PURPLE = "purple", "Purple (Question)"
+
+    submission = models.ForeignKey(
+        Submission,
+        on_delete=models.CASCADE,
+        related_name="pdf_annotations",
+    )
+    version = models.ForeignKey(
+        SubmissionVersion,
+        on_delete=models.CASCADE,
+        related_name="pdf_annotations",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="pdf_annotations",
+    )
+    annotation_type = models.CharField(
+        max_length=20,
+        choices=AnnotationType.choices,
+        default=AnnotationType.HIGHLIGHT,
+    )
+    color = models.CharField(
+        max_length=15,
+        choices=Color.choices,
+        default=Color.YELLOW,
+    )
+    page_number = models.PositiveIntegerField(default=1)
+    selected_text = models.TextField(blank=True)
+    rects_json = models.JSONField(default=list)
+    body = models.TextField(blank=True)
+    is_internal = models.BooleanField(
+        default=False,
+        help_text="Internal faculty note (hidden from Scholar).",
+    )
+    is_resolved = models.BooleanField(default=False)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="resolved_pdf_annotations",
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["page_number", "created_at"]
+
+    def __str__(self):
+        return f"p.{self.page_number} {self.get_annotation_type_display()} by {self.author.full_name}"
+
+
+class AnnotationReply(models.Model):
+    """Threaded reply attached to a PdfAnnotation."""
+
+    annotation = models.ForeignKey(
+        PdfAnnotation,
+        on_delete=models.CASCADE,
+        related_name="replies",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="annotation_replies",
+    )
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"Reply by {self.author.full_name} on annotation #{self.annotation_id}"
+
+
+class PortalNotification(models.Model):
+    """In-app dashboard popup alert mirroring email notifications."""
+
+    class Level(models.TextChoices):
+        INFO = "info", "Info"
+        SUCCESS = "success", "Success"
+        WARNING = "warning", "Warning"
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="portal_notifications",
+    )
+    submission = models.ForeignKey(
+        Submission,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="portal_notifications",
+    )
+    title = models.CharField(max_length=180)
+    message = models.TextField()
+    action_url = models.CharField(max_length=300, blank=True)
+    level = models.CharField(max_length=15, choices=Level.choices, default=Level.INFO)
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"[{self.level}] {self.recipient.email}: {self.title}"

@@ -14,7 +14,14 @@
         <div class="mb-3">
           <label class="form-label fw-medium">{{ form.assigned_teachers.label }}</label>
           <div class="border rounded p-3 bg-light">
-            {{ form.assigned_teachers }}
+            {% if form.assigned_teachers.field.queryset.exists %}
+              {{ form.assigned_teachers }}
+            {% else %}
+              <div class="small text-muted">
+                No active reviewers yet. Share the <strong>Reviewer Invite Link</strong> from your dashboard or
+                <a href="{% url 'accounts:add_teacher' %}">add a faculty reviewer</a>.
+              </div>
+            {% endif %}
           </div>
         </div>
         <div class="mb-3">

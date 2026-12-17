@@ -17,5 +17,27 @@ urlpatterns = [
         views.download_version_pdf_view,
         name="download_version_pdf",
     ),
+    path(
+        "submissions/<int:pk>/version/<int:version_id>/export/",
+        views.export_annotated_version_view,
+        name="export_annotated_version",
+    ),
+    path(
+        "submissions/<int:pk>/version/<int:version_id>/annotations/",
+        views.version_annotations_api_view,
+        name="version_annotations_api",
+    ),
+    path(
+        "submissions/<int:pk>/annotations/<int:annotation_id>/",
+        views.annotation_detail_api_view,
+        name="annotation_detail_api",
+    ),
+    path(
+        "submissions/<int:pk>/annotations/<int:annotation_id>/replies/",
+        views.annotation_reply_api_view,
+        name="annotation_reply_api",
+    ),
     path("export/progress.csv", views.export_progress_csv_view, name="export_progress_csv"),
+    path("notifications/<int:notif_id>/dismiss/", views.dismiss_notification_view, name="dismiss_notification"),
+    path("notifications/dismiss-all/", views.dismiss_all_notifications_view, name="dismiss_all_notifications"),
 ]

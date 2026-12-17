@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Account Details — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-3">
+  <div class="col-md-8 col-lg-6">
+    <div class="card p-4">
+      <div class="d-flex justify-content-between align-items-start mb-3">
+        <div>
+          <h4 class="fw-bold mb-1">Account Details</h4>
+          <p class="text-muted small mb-0">
+            Update your name, email, or profile details.
+          </p>
+        </div>
+        <span class="badge rounded-pill text-bg-warning text-dark">{{ user.get_role_display }}</span>
+      </div>
+
+      {% if pending_email %}
+        <div class="alert alert-info py-2 px-3 small d-flex justify-content-between align-items-center gap-2">
+          <span>Pending email verification for <strong>{{ pending_email }}</strong>.</span>
+          <a href="{% url 'accounts:verify_email_change' %}" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">
+            Enter OTP
+          </a>
+        </div>
+      {% endif %}
+
+      <form method="post" action="{% url 'accounts:profile' %}">
+        {% csrf_token %}
+        {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}
+              <div class="form-text">{{ field.help_text }}</div>
+            {% endif %}
+            {% if field.errors %}
+              <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2">
+          <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+            <a href="{% url 'reviews:dashboard' %}" class="btn btn-outline-secondary">Back to Dashboard</a>
+          </div>
+          <a href="{% url 'accounts:change_password' %}" class="btn btn-link btn-sm text-decoration-none p-0">
+            Change Password
+          </a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

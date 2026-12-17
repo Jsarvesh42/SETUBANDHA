@@ -1,12 +1,21 @@
 from django.contrib import admin
 
-from .models import ActivityLog, ReviewFeedback, Submission, SubmissionComment, SubmissionVersion
+from .models import (
+    ActivityLog,
+    AnnotationReply,
+    PdfAnnotation,
+    PortalNotification,
+    ReviewFeedback,
+    Submission,
+    SubmissionComment,
+    SubmissionVersion,
+)
 
 
 @admin.register(Submission)
 class SubmissionAdmin(admin.ModelAdmin):
-    list_display = ("title", "student", "iks_domain", "status", "review_visibility", "updated_at")
-    list_filter = ("status", "review_visibility", "iks_domain")
+    list_display = ("title", "submission_type", "student", "iks_domain", "status", "review_visibility", "updated_at")
+    list_filter = ("submission_type", "status", "review_visibility", "iks_domain")
     search_fields = ("title", "student__full_name", "student__enrollment_id", "iks_domain")
     filter_horizontal = ("assigned_teachers",)
 
@@ -35,3 +44,33 @@ class SubmissionCommentAdmin(admin.ModelAdmin):
     list_display = ("submission", "version", "author", "page_ref", "is_internal", "created_at")
     list_filter = ("is_internal",)
     search_fields = ("submission__title", "author__full_name", "body")
+
+
+@admin.register(PdfAnnotation)
+class PdfAnnotationAdmin(admin.ModelAdmin):
+    list_display = (
+        "submission",
+        "version",
+        "page_number",
+        "annotation_type",
+        "color",
+        "author",
+        "is_internal",
+        "is_resolved",
+        "created_at",
+    )
+    list_filter = ("annotation_type", "color", "is_internal", "is_resolved")
+    search_fields = ("submission__title", "author__full_name", "selected_text", "body")
+
+
+@admin.register(AnnotationReply)
+class AnnotationReplyAdmin(admin.ModelAdmin):
+    list_display = ("annotation", "author", "created_at")
+    search_fields = ("author__full_name", "body")
+
+
+@admin.register(PortalNotification)
+class PortalNotificationAdmin(admin.ModelAdmin):
+    list_display = ("recipient", "title", "level", "is_read", "created_at")
+    list_filter = ("level", "is_read")
+    search_fields = ("recipient__email", "title", "message")

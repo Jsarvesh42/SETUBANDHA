@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .models import EmailOTP, User
-from .utils import import_students_from_csv
+from .utils import get_teacher_invite_token, import_students_from_csv
 
 
 class AccountsFlowTests(TestCase):
@@ -91,7 +91,7 @@ class AccountsFlowTests(TestCase):
         self.assertTrue(otp.is_used)
         self.assertIn("used", err.lower())
 
-    def test_student_and_staff_portal_switcher_and_role_guard(self):
+    def test_unified_login_for_student_teacher_and_coordinator(self):
         student = User.objects.create_user(
             email="student_portal@sanskrit.ac.in",
             full_name="Scholar Portal",
@@ -107,44 +107,366 @@ class AccountsFlowTests(TestCase):
             password="Password#123",
             must_set_password=False,
         )
-
-        # Default is Student Login with link to Staff Login
-        resp = self.client.get(reverse("accounts:login"))
-        self.assertContains(resp, "Student Login")
-        self.assertContains(resp, "?portal=staff")
-
-        # Staff Login mode has link back to Student Login
-        resp = self.client.get(f"{reverse('accounts:login')}?portal=staff")
-        self.assertContains(resp, "Staff Login")
-        self.assertContains(resp, "?portal=student")
-
-        # Teacher blocked on student portal with one-click switch URL
-        resp = self.client.post(
-            reverse("accounts:login"),
-            {"identifier": teacher.email, "password": "Password#123", "portal": "student"},
+        coordinator = User.objects.create_user(
+            email="coord_portal@sanskrit.ac.in",
+            full_name="Coord Portal",
+            role=User.Role.COORDINATOR,
+            password="Password#123",
+            must_set_password=False,
         )
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.wsgi_request.user.is_authenticated)
-        self.assertContains(resp, "Switch to Staff Login")
-        self.assertContains(resp, "portal=staff")
 
-        # Teacher allowed on staff portal and sets portal cookie
+        # Single common login page for all three roles (no Student/Staff portal split)
+        page = self.client.get(reverse("accounts:login"))
+        self.assertContains(page, "Portal Sign In")
+        self.assertNotContains(page, "Switch to Staff Login")
+        self.assertNotContains(page, "full_name")
+
+        # Student logs in on the common login page
         resp = self.client.post(
             reverse("accounts:login"),
-            {"identifier": teacher.email, "password": "Password#123", "portal": "staff"},
+            {"identifier": student.enrollment_id, "password": "Password#123"},
         )
         self.assertRedirects(resp, reverse("reviews:dashboard"))
-        self.assertEqual(self.client.cookies["setubandha_portal"].value, "staff")
         self.client.post(reverse("accounts:logout"))
 
-        # Returning user with staff cookie lands on Staff Login by default
-        resp = self.client.get(reverse("accounts:login"))
-        self.assertContains(resp, "Staff Login")
-
-        # Student blocked on staff portal
+        # Teacher logs in on the exact same common login page
         resp = self.client.post(
             reverse("accounts:login"),
-            {"identifier": student.enrollment_id, "password": "Password#123", "portal": "staff"},
+            {"identifier": teacher.email, "password": "Password#123"},
         )
+        self.assertRedirects(resp, reverse("reviews:dashboard"))
+        self.client.post(reverse("accounts:logout"))
+
+        # Coordinator logs in on the exact same common login page
+        resp = self.client.post(
+            reverse("accounts:login"),
+            {"identifier": coordinator.email, "password": "Password#123"},
+        )
+        self.assertRedirects(resp, reverse("reviews:dashboard"))
+
+    def test_student_registration_and_email_otp_verification(self):
+        mail.outbox.clear()
+        resp = self.client.get(reverse("accounts:register"))
         self.assertEqual(resp.status_code, 200)
+
+        # Register new student
+        resp = self.client.post(
+            reverse("accounts:register"),
+            {
+                "full_name": "Ananya Sharma",
+                "email": "ananya@example.com",
+                "enrollment_id": "CSU2026101",
+                "batch": "2026-2028",
+                "password1": "Setubandha#2026",
+                "password2": "Setubandha#2026",
+            },
+        )
+        self.assertRedirects(resp, reverse("accounts:register_verify"))
+
+        # Account exists as inactive student until OTP is verified
+        user = User.objects.get(email="ananya@example.com")
+        self.assertFalse(user.is_active)
+        self.assertEqual(user.role, User.Role.STUDENT)
+        self.assertEqual(len(mail.outbox), 1)
+        match = re.search(r"\b(\d{6})\b", mail.outbox[0].body)
+        self.assertIsNotNone(match)
+        otp_code = match.group(1)
+
+        # Cannot log in before verifying OTP (redirected with warning to complete registration)
+        login_resp = self.client.post(
+            reverse("accounts:login"),
+            {"identifier": "ananya@example.com", "password": "Setubandha#2026"},
+        )
+        self.assertRedirects(login_resp, reverse("accounts:register"))
+        self.assertFalse(login_resp.wsgi_request.user.is_authenticated)
+
+        # Wrong OTP fails and keeps account inactive
+        wrong_code = "000000" if otp_code != "000000" else "111111"
+        bad_verify = self.client.post(reverse("accounts:register_verify"), {"otp_code": wrong_code})
+        self.assertEqual(bad_verify.status_code, 200)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+        # Correct OTP activates account, logs in, and redirects to dashboard
+        ok_verify = self.client.post(reverse("accounts:register_verify"), {"otp_code": otp_code})
+        self.assertRedirects(ok_verify, reverse("reviews:dashboard"))
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.must_set_password)
+
+        # Logout and verify duplicate registration with same active email is rejected
+        self.client.post(reverse("accounts:logout"))
+        dup_resp = self.client.post(
+            reverse("accounts:register"),
+            {
+                "full_name": "Duplicate User",
+                "email": "ananya@example.com",
+                "password1": "Setubandha#2026",
+                "password2": "Setubandha#2026",
+            },
+        )
+        self.assertEqual(dup_resp.status_code, 200)
+        self.assertContains(dup_resp, "already exists")
+
+    def test_teacher_invite_only_registration_and_admin_copy_button(self):
+        mail.outbox.clear()
+        token = get_teacher_invite_token()
+        invite_url = reverse("accounts:register_teacher", args=[token])
+
+        # Invite URL is never linked in common login/register pages
+        self.assertNotContains(self.client.get(reverse("accounts:login")), "reviewer-invite")
+        self.assertNotContains(self.client.get(reverse("accounts:register")), "reviewer-invite")
+
+        # Invalid token returns 404
+        bad_url = reverse("accounts:register_teacher", args=["wrong-token-value"])
+        self.assertEqual(self.client.get(bad_url).status_code, 404)
+
+        # Coordinator sees Copy Reviewer Invite Link button with URL; Student does NOT
+        coord = User.objects.create_user(
+            email="coord_inv@sanskrit.ac.in",
+            full_name="Coord",
+            password="Password#123",
+            role=User.Role.COORDINATOR,
+            must_set_password=False,
+        )
+        stu = User.objects.create_user(
+            email="stu_inv@sanskrit.ac.in",
+            full_name="Stu",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        self.client.force_login(coord)
+        coord_dash = self.client.get(reverse("reviews:dashboard"))
+        self.assertContains(coord_dash, "Copy Reviewer Invite Link")
+        self.assertContains(coord_dash, invite_url)
+
+        # Coordinator opening the copied invite link sees the registration form (not bounced back to dashboard)
+        coord_open = self.client.get(invite_url)
+        self.assertEqual(coord_open.status_code, 200)
+        self.assertContains(coord_open, "Teacher / Reviewer Registration")
+
+        self.client.force_login(stu)
+        stu_dash = self.client.get(reverse("reviews:dashboard"))
+        self.assertNotContains(stu_dash, "Copy Reviewer Invite Link")
+        self.assertNotContains(stu_dash, token)
+        self.client.post(reverse("accounts:logout"))
+
+        # Valid invite URL registers teacher, sends OTP, and activates on OTP verify
+        resp = self.client.post(
+            invite_url,
+            {
+                "full_name": "Prof. Madhava",
+                "email": "madhava@example.com",
+                "department_or_domain": "Vedanta",
+                "password1": "Setubandha#2026",
+                "password2": "Setubandha#2026",
+            },
+        )
+        self.assertRedirects(resp, reverse("accounts:register_teacher_verify"))
+        teacher = User.objects.get(email="madhava@example.com")
+        self.assertFalse(teacher.is_active)
+        self.assertEqual(teacher.role, User.Role.TEACHER)
+        self.assertEqual(len(mail.outbox), 1)
+        otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+        ok = self.client.post(reverse("accounts:register_teacher_verify"), {"otp_code": otp_code})
+        self.assertRedirects(ok, reverse("reviews:dashboard"))
+        teacher.refresh_from_db()
+        self.assertTrue(teacher.is_active)
+
+    def test_account_details_update_and_email_change_otp_for_all_roles(self):
+        student = User.objects.create_user(
+            email="stu_prof@sanskrit.ac.in",
+            full_name="Old Student Name",
+            enrollment_id="CSU2026200",
+            role=User.Role.STUDENT,
+            password="Password#123",
+            must_set_password=False,
+        )
+        teacher = User.objects.create_user(
+            email="tea_prof@sanskrit.ac.in",
+            full_name="Old Teacher Name",
+            role=User.Role.TEACHER,
+            password="Password#123",
+            must_set_password=False,
+        )
+        admin = User.objects.create_user(
+            email="adm_prof@sanskrit.ac.in",
+            full_name="Old Admin Name",
+            role=User.Role.COORDINATOR,
+            password="Password#123",
+            must_set_password=False,
+        )
+
+        # All three roles see Account Details on their dashboard
+        for u in (student, teacher, admin):
+            self.client.force_login(u)
+            dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(dash, reverse("accounts:profile"))
+            prof = self.client.get(reverse("accounts:profile"))
+            self.assertEqual(prof.status_code, 200)
+
+        # Student updates name + requests email change -> name updates immediately, email waits for OTP
+        mail.outbox.clear()
+        self.client.force_login(student)
+        resp = self.client.post(
+            reverse("accounts:profile"),
+            {
+                "full_name": "Updated Student Name",
+                "email": "new_stu@example.com",
+                "enrollment_id": "CSU2026200",
+                "batch": "2026-2028",
+                "department_or_domain": "Nyaya",
+            },
+        )
+        self.assertRedirects(resp, reverse("accounts:verify_email_change"))
+        student.refresh_from_db()
+        self.assertEqual(student.full_name, "Updated Student Name")
+        self.assertEqual(student.department_or_domain, "Nyaya")
+        self.assertEqual(student.email, "stu_prof@sanskrit.ac.in")  # not changed until OTP verified
+
+        # OTP was sent to the NEW email address
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["new_stu@example.com"])
+        otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+        # Wrong OTP leaves email unchanged
+        wrong = "000000" if otp_code != "000000" else "111111"
+        bad = self.client.post(reverse("accounts:verify_email_change"), {"otp_code": wrong})
+        self.assertEqual(bad.status_code, 200)
+        student.refresh_from_db()
+        self.assertEqual(student.email, "stu_prof@sanskrit.ac.in")
+
+        # Valid OTP updates email
+        ok = self.client.post(reverse("accounts:verify_email_change"), {"otp_code": otp_code})
+        self.assertRedirects(ok, reverse("accounts:profile"))
+        student.refresh_from_db()
+        self.assertEqual(student.email, "new_stu@example.com")
+
+        # Teacher cannot take an email already used by another user
+        self.client.force_login(teacher)
+        dup = self.client.post(
+            reverse("accounts:profile"),
+            {
+                "full_name": "Prof. Updated",
+                "email": "adm_prof@sanskrit.ac.in",
+                "department_or_domain": "Vedanta",
+            },
+        )
+        self.assertEqual(dup.status_code, 200)
+        self.assertContains(dup, "already associated")
+
+        # Admin updates name & domain directly without OTP when email is unchanged
+        mail.outbox.clear()
+        self.client.force_login(admin)
+        resp_adm = self.client.post(
+            reverse("accounts:profile"),
+            {
+                "full_name": "Admin Updated",
+                "email": "adm_prof@sanskrit.ac.in",
+                "department_or_domain": "IKS Editorial",
+            },
+        )
+        self.assertRedirects(resp_adm, reverse("accounts:profile"))
+        self.assertEqual(len(mail.outbox), 0)
+        admin.refresh_from_db()
+        self.assertEqual(admin.full_name, "Admin Updated")
+
+    def test_csrf_enforced_student_registration_behind_https_proxy(self):
+        from django.test import Client
+
+        mail.outbox.clear()
+        client = Client(enforce_csrf_checks=True)
+        get_resp = client.get(
+            reverse("accounts:register"),
+            HTTP_HOST="127.0.0.1:8000",
+            HTTP_X_FORWARDED_PROTO="https",
+        )
+        self.assertEqual(get_resp.status_code, 200)
+        csrf = get_resp.cookies["csrftoken"].value
+
+        post_resp = client.post(
+            reverse("accounts:register"),
+            {
+                "csrfmiddlewaretoken": csrf,
+                "full_name": "Proxy Scholar",
+                "email": "proxy_scholar@example.com",
+                "password1": "Setubandha#2026",
+                "password2": "Setubandha#2026",
+            },
+            HTTP_HOST="127.0.0.1:8000",
+            HTTP_X_FORWARDED_PROTO="https",
+            HTTP_ORIGIN="https://127.0.0.1:8000",
+        )
+        self.assertRedirects(post_resp, reverse("accounts:register_verify"), fetch_redirect_response=False)
+        self.assertEqual(len(mail.outbox), 1)
+        otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+        verify_get = client.get(
+            reverse("accounts:register_verify"),
+            HTTP_HOST="127.0.0.1:8000",
+            HTTP_X_FORWARDED_PROTO="https",
+        )
+        csrf2 = verify_get.cookies["csrftoken"].value
+        verify_post = client.post(
+            reverse("accounts:register_verify"),
+            {"csrfmiddlewaretoken": csrf2, "otp_code": otp_code},
+            HTTP_HOST="127.0.0.1:8000",
+            HTTP_X_FORWARDED_PROTO="https",
+            HTTP_ORIGIN="https://127.0.0.1:8000",
+        )
+        self.assertRedirects(verify_post, reverse("reviews:dashboard"), fetch_redirect_response=False)
+        self.assertTrue(User.objects.get(email="proxy_scholar@example.com").is_active)
+
+    def test_no_store_headers_and_friendly_csrf_recovery(self):
+        from django.test import Client
+
+        # Dynamic HTML pages carry no-store so Back button never serves stale CSRF tokens or logged-out pages
+        resp = self.client.get(reverse("accounts:login"))
+        self.assertIn("no-store", resp["Cache-Control"])
+
+        # Expired reviewer OTP verification session redirects cleanly instead of 404
+        expired = self.client.get(reverse("accounts:register_teacher_verify"))
+        self.assertRedirects(expired, reverse("accounts:login"))
+
+        # Stale/missing CSRF token renders friendly recovery page instead of raw Django 403
+        strict = Client(enforce_csrf_checks=True)
+        bad_csrf = strict.post(
+            reverse("accounts:login"),
+            {"identifier": "x@example.com", "password": "wrong"},
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(bad_csrf.status_code, 403)
+        self.assertContains(bad_csrf, "Page Expired", status_code=403)
+
+    def test_role_link_guard_auto_logout_on_mismatched_session(self):
+        student = User.objects.create_user(
+            email="stu_guard@sanskrit.ac.in",
+            full_name="Guard Student",
+            role=User.Role.STUDENT,
+            password="Password#123",
+            must_set_password=False,
+        )
+        coord = User.objects.create_user(
+            email="coord_guard@sanskrit.ac.in",
+            full_name="Guard Coordinator",
+            role=User.Role.COORDINATOR,
+            password="Password#123",
+            must_set_password=False,
+        )
+
+        # Logged in as Student, then clicks an Admin email link (?as=coordinator)
+        self.client.force_login(student)
+        resp = self.client.get(reverse("reviews:dashboard") + "?as=coordinator")
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("accounts:login"), resp["Location"])
+        self.assertIn("next=", resp["Location"])
+        # Student session was automatically logged out
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
+
+        # Logged in as Coordinator, clicking ?as=coordinator works directly without logout
+        self.client.force_login(coord)
+        ok = self.client.get(reverse("reviews:dashboard") + "?as=coordinator")
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.wsgi_request.user.is_authenticated)

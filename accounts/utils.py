@@ -1,10 +1,31 @@
 import csv
+import hashlib
+import hmac
 import io
 
 from django.conf import settings
 from django.core.mail import send_mail
 
 from .models import User
+
+
+def get_teacher_invite_token():
+    """Return the configured reviewer invite token (or a stable HMAC derived from SECRET_KEY)."""
+    configured = getattr(settings, "TEACHER_INVITE_TOKEN", "")
+    if configured:
+        return configured
+    digest = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        b"setubandha-teacher-invite-v1",
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:24]
+
+
+def is_valid_teacher_invite_token(token):
+    if not token:
+        return False
+    return hmac.compare_digest(str(token), get_teacher_invite_token())
 
 
 def send_otp_email(user, otp_code):
@@ -22,6 +43,50 @@ def send_otp_email(user, otp_code):
         message=message,
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[user.email],
+        fail_silently=False,
+    )
+
+
+def send_registration_otp_email(user, otp_code):
+    """Send a 6-digit email verification OTP for new scholar or reviewer registration."""
+    role_word = "faculty reviewer" if user.role == User.Role.TEACHER else "scholar"
+    subject = "Setubandha IKS Journal Portal — Verify Your Email (OTP)"
+    message = (
+        f"Namaste {user.full_name},\n\n"
+        f"Thank you for registering on the Setubandha IKS Journal Review Portal.\n"
+        f"Your 6-digit email verification OTP is:\n\n"
+        f"    {otp_code}\n\n"
+        f"Enter this code on the verification page within 10 minutes to activate your {role_word} account.\n"
+        f"If you did not sign up, you can safely ignore this email.\n\n"
+        f"Central Sanskrit University — Setubandha Integrated M.Sc.–Ph.D. (IKS)"
+    )
+    send_mail(
+        subject=subject,
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )
+
+
+def send_email_change_otp(user, new_email, otp_code):
+    """Send a 6-digit verification OTP to the user's new email address before changing it."""
+    subject = "Setubandha IKS Journal Portal — Verify Your New Email (OTP)"
+    message = (
+        f"Namaste {user.full_name},\n\n"
+        f"You requested to update your account email on the Setubandha IKS Journal Review Portal "
+        f"to {new_email}.\n"
+        f"Your 6-digit verification OTP is:\n\n"
+        f"    {otp_code}\n\n"
+        f"Enter this code within 10 minutes to confirm your new email address.\n"
+        f"If you did not request this change, you can safely ignore this email.\n\n"
+        f"Central Sanskrit University — Setubandha Integrated M.Sc.–Ph.D. (IKS)"
+    )
+    send_mail(
+        subject=subject,
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[new_email],
         fail_silently=False,
     )
 

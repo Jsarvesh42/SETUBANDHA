@@ -4,17 +4,65 @@
 {% block content %}
 <div class="row justify-content-center">
   <div class="col-lg-8">
+    {% if latest_reviews or open_annotations %}
+    <div class="card p-3 mb-3 bg-light">
+      <h6 class="fw-bold mb-2">
+        Feedback to Address {% if latest_version %}(v{{ latest_version.version_number }}){% endif %}
+      </h6>
+      {% for item in latest_reviews %}
+        {% with fb=item.feedback %}
+        <div class="p-2 mb-2 bg-white rounded border small">
+          <div class="d-flex justify-content-between">
+            <strong>{{ item.reviewer_label }}</strong>
+            <span class="badge {% if fb.recommendation == 'approve' %}text-bg-success{% else %}text-bg-warning text-dark{% endif %}">{{ fb.get_recommendation_display }}</span>
+          </div>
+          {% if fb.comments_for_student %}
+            <div class="mt-1">{{ fb.comments_for_student|linebreaksbr }}</div>
+          {% endif %}
+        </div>
+        {% endwith %}
+      {% endfor %}
+
+      {% if open_annotations %}
+        <div class="small fw-semibold text-muted mt-2 mb-1">Open Document Highlights ({{ open_annotations|length }})</div>
+        <div class="d-flex flex-column gap-1" style="max-height: 200px; overflow-y: auto;">
+          {% for item in open_annotations %}
+            {% with ann=item.annotation %}
+            <div class="p-2 bg-white rounded border small">
+              <div class="d-flex justify-content-between text-muted" style="font-size: 0.74rem;">
+                <span><strong>{{ item.author_label }}</strong></span>
+                <span>p. {{ ann.page_number }}</span>
+              </div>
+              {% if ann.selected_text %}
+                <div class="fst-italic text-secondary">&ldquo;{{ ann.selected_text|truncatechars:140 }}&rdquo;</div>
+              {% endif %}
+              {% if ann.body %}
+                <div>{{ ann.body|linebreaksbr }}</div>
+              {% endif %}
+            </div>
+            {% endwith %}
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <div class="card p-4">
-      <h4 class="fw-bold mb-1">Upload Revised Paper</h4>
+      <h4 class="fw-bold mb-1">Upload Revised {{ submission.get_submission_type_display }}</h4>
       <p class="text-muted small mb-3">Submission: <strong>{{ submission.title }}</strong></p>
       <form method="post" enctype="multipart/form-data"
-            data-confirm-title="Confirm Revised Paper Upload"
-            data-confirm="Once uploaded, this revised PDF version cannot be deleted and assigned reviewers will be notified by email. Continue?">
+            data-confirm-title="Confirm Revised Upload"
+            data-confirm="Once uploaded, this revised version cannot be deleted and assigned reviewers will be notified by email. Continue?">
         {% csrf_token %}
         {% for field in form %}
           <div class="mb-3">
-            <label class="form-label fw-medium">{{ field.label }}</label>
+            <label class="form-label fw-medium" for="{{ field.id_for_label }}">
+              {{ field.label }}{% if field.field.required %} <span class="text-danger">*</span>{% endif %}
+            </label>
             {{ field }}
+            {% if field.help_text %}
+              <div class="form-text">{{ field.help_text }}</div>
+            {% endif %}
             {% if field.errors %}
               <div class="text-danger small mt-1">{{ field.errors }}</div>
             {% endif %}

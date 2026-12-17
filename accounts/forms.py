@@ -1,5 +1,6 @@
 from django import forms
 from django.contrib.auth.forms import PasswordChangeForm, SetPasswordForm
+from django.contrib.auth.password_validation import validate_password
 
 from .models import User
 
@@ -84,3 +85,169 @@ class TeacherCreateForm(forms.ModelForm):
         if commit:
             user.save()
         return user
+
+
+class StudentRegistrationForm(forms.Form):
+    full_name = forms.CharField(
+        label="Full Name",
+        max_length=255,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Your full name"}),
+    )
+    email = forms.EmailField(
+        label="Email Address",
+        widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "scholar@example.com"}),
+    )
+    enrollment_id = forms.CharField(
+        label="Enrollment ID (Optional)",
+        max_length=50,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., CSU2025001"}),
+    )
+    batch = forms.CharField(
+        label="Batch (Optional)",
+        max_length=100,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., 2025-2027"}),
+    )
+    password1 = forms.CharField(
+        label="Password",
+        help_text="At least 8 characters; avoid common or all-numeric passwords.",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Create a password"}),
+    )
+    password2 = forms.CharField(
+        label="Confirm Password",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Re-enter your password"}),
+    )
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip().lower()
+        if User.objects.filter(email__iexact=email, is_active=True).exists():
+            raise forms.ValidationError("An account with this email already exists. Please sign in using Password or Email OTP.")
+        return email
+
+    def clean_enrollment_id(self):
+        eid = (self.cleaned_data.get("enrollment_id") or "").strip()
+        if not eid:
+            return None
+        existing = User.objects.filter(enrollment_id__iexact=eid).first()
+        email = (self.data.get("email") or "").strip().lower()
+        if existing and (existing.is_active or existing.email.lower() != email):
+            raise forms.ValidationError("This Enrollment ID is already registered.")
+        return eid
+
+    def clean(self):
+        cleaned = super().clean()
+        p1 = cleaned.get("password1")
+        p2 = cleaned.get("password2")
+        if p1 and p2 and p1 != p2:
+            self.add_error("password2", "Passwords do not match.")
+        elif p1:
+            try:
+                validate_password(p1)
+            except forms.ValidationError as exc:
+                self.add_error("password1", exc)
+        return cleaned
+
+
+class TeacherRegistrationForm(forms.Form):
+    full_name = forms.CharField(
+        label="Full Name",
+        max_length=255,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Prof. / Dr. Full Name"}),
+    )
+    email = forms.EmailField(
+        label="Email Address",
+        widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "faculty@example.com"}),
+    )
+    department_or_domain = forms.CharField(
+        label="IKS Domain / Specialization (Optional)",
+        max_length=150,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., Vedanta, Vyakarana, Ayurveda"}),
+    )
+    password1 = forms.CharField(
+        label="Password",
+        help_text="At least 8 characters; avoid common or all-numeric passwords.",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Create a password"}),
+    )
+    password2 = forms.CharField(
+        label="Confirm Password",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Re-enter your password"}),
+    )
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip().lower()
+        if User.objects.filter(email__iexact=email, is_active=True).exists():
+            raise forms.ValidationError("An account with this email already exists. Please sign in using Password or Email OTP.")
+        return email
+
+    def clean(self):
+        cleaned = super().clean()
+        p1 = cleaned.get("password1")
+        p2 = cleaned.get("password2")
+        if p1 and p2 and p1 != p2:
+            self.add_error("password2", "Passwords do not match.")
+        elif p1:
+            try:
+                validate_password(p1)
+            except forms.ValidationError as exc:
+                self.add_error("password1", exc)
+        return cleaned
+
+
+class AccountDetailsForm(forms.Form):
+    full_name = forms.CharField(
+        label="Full Name",
+        max_length=255,
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
+    email = forms.EmailField(
+        label="Email Address",
+        help_text="Changing your email requires verifying a 6-digit OTP sent to the new address.",
+        widget=forms.EmailInput(attrs={"class": "form-control"}),
+    )
+    enrollment_id = forms.CharField(
+        label="Enrollment ID",
+        max_length=50,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., CSU2025001"}),
+    )
+    batch = forms.CharField(
+        label="Batch",
+        max_length=100,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., 2025-2027"}),
+    )
+    department_or_domain = forms.CharField(
+        label="IKS Domain / Specialization",
+        max_length=150,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., Vedanta, Vyakarana, Ayurveda"}),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        initial = kwargs.setdefault("initial", {})
+        initial.setdefault("full_name", user.full_name)
+        initial.setdefault("email", user.email)
+        initial.setdefault("enrollment_id", user.enrollment_id or "")
+        initial.setdefault("batch", user.batch)
+        initial.setdefault("department_or_domain", user.department_or_domain)
+        super().__init__(*args, **kwargs)
+        if not user.is_student:
+            self.fields.pop("enrollment_id", None)
+            self.fields.pop("batch", None)
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip().lower()
+        if User.objects.filter(email__iexact=email).exclude(pk=self.user.pk).exists():
+            raise forms.ValidationError("This email address is already associated with another account.")
+        return email
+
+    def clean_enrollment_id(self):
+        eid = (self.cleaned_data.get("enrollment_id") or "").strip()
+        if not eid:
+            return None
+        if User.objects.filter(enrollment_id__iexact=eid).exclude(pk=self.user.pk).exists():
+            raise forms.ValidationError("This Enrollment ID is already registered to another scholar.")
+        return eid

@@ -18,16 +18,24 @@ def validate_google_docs_url(value):
 
 
 class SubmissionCreateForm(forms.ModelForm):
+    submission_type = forms.ChoiceField(
+        label="Submission Type",
+        choices=Submission.SubmissionType.choices,
+        initial=Submission.SubmissionType.RESEARCH_PAPER,
+        required=False,
+        widget=forms.RadioSelect(attrs={"class": "btn-check"}),
+    )
     pdf_file = forms.FileField(
-        label="Paper PDF (v1)",
+        label="Manuscript File (.pdf, .doc, .docx)",
         validators=[validate_pdf_file],
-        widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf"}),
+        help_text="Upload a PDF (.pdf) or Word document (.docx, .doc) up to 25 MB.",
+        widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf,.doc,.docx"}),
     )
     google_docs_url = forms.URLField(
         label="Google Docs Link (Optional)",
         required=False,
         validators=[validate_google_docs_url],
-        help_text="Optional: paste a Google Docs link for collaborative comments alongside the PDF.",
+        help_text="Optional: paste a Google Docs link for collaborative comments alongside the uploaded file.",
         widget=forms.URLInput(
             attrs={"class": "form-control", "placeholder": "https://docs.google.com/document/d/..."}
         ),
@@ -35,25 +43,29 @@ class SubmissionCreateForm(forms.ModelForm):
 
     class Meta:
         model = Submission
-        fields = ["title", "iks_domain", "abstract"]
+        fields = ["submission_type", "title", "iks_domain", "abstract"]
         widgets = {
             "title": forms.TextInput(
-                attrs={"class": "form-control", "placeholder": "Full title of your paper (English / Devanagari / IAST)"}
+                attrs={"class": "form-control", "placeholder": "Full title (English / Devanagari / IAST)"}
             ),
             "iks_domain": forms.TextInput(
                 attrs={"class": "form-control", "placeholder": "e.g., Vyakarana, Ayurveda, Jyotisha, Vedanta"}
             ),
             "abstract": forms.Textarea(
-                attrs={"class": "form-control", "rows": 4, "placeholder": "Brief abstract of your paper..."}
+                attrs={"class": "form-control", "rows": 4, "placeholder": "Brief abstract or overview..."}
             ),
         }
+
+    def clean_submission_type(self):
+        return self.cleaned_data.get("submission_type") or Submission.SubmissionType.RESEARCH_PAPER
 
 
 class RevisionUploadForm(forms.Form):
     pdf_file = forms.FileField(
-        label="Revised Paper PDF",
+        label="Revised Manuscript (.pdf, .doc, .docx)",
         validators=[validate_pdf_file],
-        widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf"}),
+        help_text="Upload a revised PDF (.pdf) or Word document (.docx, .doc) up to 25 MB.",
+        widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf,.doc,.docx"}),
     )
     google_docs_url = forms.URLField(
         label="Google Docs Link (Optional)",
@@ -78,40 +90,27 @@ class RevisionUploadForm(forms.Form):
 
 
 class ReviewFeedbackForm(forms.ModelForm):
+    recommendation = forms.ChoiceField(
+        label="Decision",
+        choices=ReviewFeedback.Recommendation.choices,
+        required=True,
+        widget=forms.RadioSelect(attrs={"class": "btn-check"}),
+    )
+
     class Meta:
         model = ReviewFeedback
-        fields = [
-            "recommendation",
-            "methodology_score",
-            "iks_sources_score",
-            "clarity_score",
-            "comments_for_student",
-            "confidential_notes_for_coordinator",
-        ]
-        widgets = {
-            "recommendation": forms.Select(attrs={"class": "form-select"}),
-            "methodology_score": forms.Select(attrs={"class": "form-select"}),
-            "iks_sources_score": forms.Select(attrs={"class": "form-select"}),
-            "clarity_score": forms.Select(attrs={"class": "form-select"}),
-            "comments_for_student": forms.Textarea(
-                attrs={
-                    "class": "form-control",
-                    "rows": 5,
-                    "placeholder": "Constructive feedback for the scholar...",
-                }
-            ),
-            "confidential_notes_for_coordinator": forms.Textarea(
-                attrs={
-                    "class": "form-control",
-                    "rows": 3,
-                    "placeholder": "Optional confidential notes (visible only to Coordinators)...",
-                }
-            ),
-        }
+        fields = ["recommendation"]
+
+
+class TeacherMultipleChoiceField(forms.ModelMultipleChoiceField):
+    def label_from_instance(self, obj):
+        if obj.department_or_domain:
+            return f"{obj.full_name} — {obj.department_or_domain} ({obj.email})"
+        return f"{obj.full_name} ({obj.email})"
 
 
 class AssignReviewersForm(forms.ModelForm):
-    assigned_teachers = forms.ModelMultipleChoiceField(
+    assigned_teachers = TeacherMultipleChoiceField(
         queryset=User.objects.filter(role=User.Role.TEACHER, is_active=True).order_by("full_name"),
         required=False,
         widget=forms.CheckboxSelectMultiple(),

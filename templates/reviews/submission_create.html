@@ -5,15 +5,49 @@
 <div class="row justify-content-center">
   <div class="col-lg-8">
     <div class="card p-4">
-      <h4 class="fw-bold mb-1">Submit New Paper (v1)</h4>
-      <p class="text-muted small mb-3">Upload your paper as a PDF (up to 25 MB). Your submission will be versioned and tracked.</p>
+      <h4 class="fw-bold mb-1">New Submission (v1)</h4>
+      <p class="text-muted small mb-3">Choose whether you are submitting a Research Paper or a Grantha, then upload as PDF, .docx, or .doc (up to 25 MB).</p>
       <form method="post" enctype="multipart/form-data"
-            data-confirm-title="Confirm Paper Submission (v1)"
-            data-confirm="Once submitted, version v1 is permanently archived in the review log and cannot be deleted. Please verify your PDF and details before proceeding.">
+            data-confirm-title="Confirm Submission (v1)"
+            data-confirm="Once submitted, version v1 is permanently archived in the review log and cannot be deleted. Please verify your file and details before proceeding.">
         {% csrf_token %}
+
+        <!-- Submission Type Selector -->
+        <div class="mb-3">
+          <label class="form-label fw-medium">Submission Type <span class="text-danger">*</span></label>
+          <div class="row g-2">
+            {% for choice_val, choice_label in form.submission_type.field.choices %}
+              <div class="col-sm-6">
+                <input type="radio"
+                       class="btn-check"
+                       name="{{ form.submission_type.html_name }}"
+                       id="type_{{ choice_val }}"
+                       value="{{ choice_val }}"
+                       {% if form.submission_type.value == choice_val or not form.submission_type.value and choice_val == 'research_paper' %}checked{% endif %}>
+                <label class="btn btn-outline-primary w-100 text-start p-3 h-100" for="type_{{ choice_val }}">
+                  <div class="fw-semibold">{{ choice_label }}</div>
+                  <div class="small opacity-75">
+                    {% if choice_val == 'grantha' %}
+                      Classical text edition, commentary, translation, or kriti
+                    {% else %}
+                      Journal article, research study, or scholarly paper
+                    {% endif %}
+                  </div>
+                </label>
+              </div>
+            {% endfor %}
+          </div>
+          {% if form.submission_type.errors %}
+            <div class="text-danger small mt-1">{{ form.submission_type.errors }}</div>
+          {% endif %}
+        </div>
+
         {% for field in form %}
+          {% if field.name != 'submission_type' %}
           <div class="mb-3">
-            <label class="form-label fw-medium">{{ field.label }}</label>
+            <label class="form-label fw-medium" for="{{ field.id_for_label }}">
+              {{ field.label }}{% if field.field.required %} <span class="text-danger">*</span>{% endif %}
+            </label>
             {{ field }}
             {% if field.help_text %}
               <div class="form-text">{{ field.help_text }}</div>
@@ -22,13 +56,45 @@
               <div class="text-danger small mt-1">{{ field.errors }}</div>
             {% endif %}
           </div>
+          {% endif %}
         {% endfor %}
+
         <div class="d-flex gap-2">
-          <button type="submit" class="btn btn-primary">Submit Paper</button>
+          <button type="submit" class="btn btn-primary" id="submitBtn">Submit</button>
           <a href="{% url 'reviews:dashboard' %}" class="btn btn-outline-secondary">Cancel</a>
         </div>
       </form>
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  (function () {
+    const titleEl = document.getElementById("id_title");
+    const abstractEl = document.getElementById("id_abstract");
+    const submitBtn = document.getElementById("submitBtn");
+    function syncLabels() {
+      const isGrantha = document.getElementById("type_grantha")?.checked;
+      if (titleEl) {
+        titleEl.placeholder = isGrantha
+          ? "Title of the Grantha (English / Devanagari / IAST)"
+          : "Full title of your research paper (English / Devanagari / IAST)";
+      }
+      if (abstractEl) {
+        abstractEl.placeholder = isGrantha
+          ? "Brief overview / Prastavana of the Grantha..."
+          : "Brief abstract of your research paper...";
+      }
+      if (submitBtn) {
+        submitBtn.textContent = isGrantha ? "Submit Grantha" : "Submit Research Paper";
+      }
+    }
+    document.querySelectorAll('input[name="submission_type"]').forEach(function (el) {
+      el.addEventListener("change", syncLabels);
+    });
+    syncLabels();
+  })();
+</script>
 {% endblock %}

@@ -1,0 +1,365 @@
+/* Setubandha Simple PDF Highlight & Comment Viewer */
+
+.pdf-viewer-shell {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--portal-border, #e7e4dc);
+  border-radius: 10px;
+  background: #e9ecef;
+  overflow: hidden;
+}
+
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  background: #f8f7f4;
+  border-bottom: 1px solid var(--portal-border, #e7e4dc);
+  font-size: 0.8rem;
+  user-select: none;
+}
+
+.pdf-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.pdf-page-input {
+  width: 44px;
+  text-align: center;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 0.12rem 0.25rem;
+  font-size: 0.78rem;
+  background: #fff;
+}
+
+.pdf-scroll-viewport {
+  height: 680px;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 1rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  background: #e5e7eb;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-page-wrap {
+  position: relative;
+  background: #ffffff;
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14);
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-page-canvas {
+  display: block;
+  position: relative;
+  z-index: 1;
+}
+
+.pdf-annotation-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.pdf-hl-rect {
+  position: absolute;
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  transition: box-shadow 0.15s ease;
+}
+
+.pdf-hl-rect.color-yellow { background: rgba(254, 240, 138, 0.75); }
+.pdf-hl-rect.color-red    { background: rgba(254, 202, 202, 0.78); }
+.pdf-hl-rect.color-green  { background: rgba(187, 247, 208, 0.78); }
+.pdf-hl-rect.color-blue   { background: rgba(191, 219, 254, 0.78); }
+.pdf-hl-rect.color-purple { background: rgba(233, 213, 255, 0.78); }
+
+.pdf-hl-rect.is-resolved {
+  opacity: 0.4;
+}
+
+.pdf-hl-rect.is-active {
+  box-shadow: 0 0 0 2px #4a192c;
+}
+
+.pdf-page-wrap .textLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  opacity: 0.25;
+  cursor: text;
+}
+
+.pdf-page-wrap .textLayer span {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-page-wrap .textLayer ::selection,
+.doc-html-body ::selection {
+  background: rgba(250, 204, 21, 0.65);
+}
+
+/* Pin-to-comment layer (for Admins & Teachers) */
+.pdf-pin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.pdf-viewer-shell.pin-mode-on .pdf-page-wrap {
+  cursor: crosshair;
+}
+
+.pdf-viewer-shell.pin-mode-on .textLayer,
+.pdf-viewer-shell.pin-mode-on .textLayer span,
+.pdf-viewer-shell.pin-mode-on .doc-html-body {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-pin-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #1f2937;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pdf-pin-marker:hover,
+.pdf-pin-marker.is-active {
+  transform: translate(-50%, -50%) scale(1.2);
+  box-shadow: 0 0 0 3px rgba(74, 25, 44, 0.45);
+}
+
+.pdf-pin-marker.color-yellow { background: #fde047; }
+.pdf-pin-marker.color-red    { background: #ef4444; color: #fff; }
+.pdf-pin-marker.color-green  { background: #22c55e; color: #fff; }
+.pdf-pin-marker.color-blue   { background: #3b82f6; color: #fff; }
+.pdf-pin-marker.color-purple { background: #a855f7; color: #fff; }
+.pdf-pin-marker.is-resolved  { opacity: 0.5; }
+
+/* Fixed-width paper sheet for .docx HTML fallback (keeps highlight coords locked) */
+.doc-html-sheet {
+  width: 720px;
+  max-width: 720px;
+  min-height: 620px;
+  padding: 2.25rem 2.5rem;
+  background: #ffffff;
+}
+
+.doc-html-body {
+  position: relative;
+  z-index: 1;
+  font-size: 0.96rem;
+  line-height: 1.68;
+  color: #1f2937;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.doc-html-body h1,
+.doc-html-body h2,
+.doc-html-body h3,
+.doc-html-body h4 {
+  color: #111827;
+  font-weight: 700;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.doc-html-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9rem 0;
+  font-size: 0.88rem;
+}
+
+.doc-html-body th,
+.doc-html-body td {
+  border: 1px solid #d1d5db;
+  padding: 0.35rem 0.5rem;
+}
+
+.doc-html-body img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Floating Selection Popover */
+.pdf-annot-popover {
+  position: fixed;
+  z-index: 1090;
+  width: 290px;
+  max-width: calc(100vw - 24px);
+  background: #ffffff;
+  border: 1px solid #d6d3cb;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.2);
+  padding: 0.65rem;
+  display: none;
+}
+
+.pdf-annot-popover.open {
+  display: block;
+}
+
+.pdf-popover-quote {
+  font-size: 0.74rem;
+  color: #4b5563;
+  background: #f8f7f4;
+  border-left: 3px solid #c9973e;
+  padding: 0.25rem 0.45rem;
+  border-radius: 4px;
+  margin-bottom: 0.5rem;
+  max-height: 46px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.color-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.color-swatch-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.color-swatch-btn.selected {
+  border-color: #1f2937;
+  box-shadow: 0 0 0 2px #fff inset;
+}
+
+.color-swatch-btn[data-color="yellow"] { background: #fde047; }
+.color-swatch-btn[data-color="red"]    { background: #f87171; }
+.color-swatch-btn[data-color="green"]  { background: #4ade80; }
+.color-swatch-btn[data-color="blue"]   { background: #60a5fa; }
+
+/* Sidebar Highlight Cards */
+.annot-card {
+  border: 1px solid var(--portal-border, #e7e4dc);
+  border-left-width: 4px;
+  border-radius: 8px;
+  padding: 0.6rem 0.7rem;
+  background: #fff;
+  cursor: pointer;
+  transition: box-shadow 0.14s ease;
+}
+
+.annot-card:hover {
+  box-shadow: 0 2px 8px rgba(31, 41, 55, 0.08);
+}
+
+.annot-card.is-active {
+  box-shadow: 0 0 0 2px rgba(74, 25, 44, 0.3);
+  background: #fdfbf7;
+}
+
+.annot-card.is-resolved {
+  opacity: 0.68;
+  background: #f9fafb;
+}
+
+.annot-card.is-internal {
+  background: #fffbeb;
+}
+
+.annot-card.color-yellow { border-left-color: #eab308; }
+.annot-card.color-red    { border-left-color: #ef4444; }
+.annot-card.color-green  { border-left-color: #22c55e; }
+.annot-card.color-blue   { border-left-color: #3b82f6; }
+.annot-card.color-purple { border-left-color: #a855f7; }
+
+.annot-quote {
+  font-size: 0.76rem;
+  color: #374151;
+  background: #f6f5f0;
+  border-radius: 5px;
+  padding: 0.28rem 0.45rem;
+  margin-bottom: 0.4rem;
+  font-style: italic;
+}
+
+.annot-reply-list {
+  margin-top: 0.45rem;
+  padding-left: 0.55rem;
+  border-left: 2px solid #e5e7eb;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.annot-reply-item {
+  background: #f8f9fa;
+  border-radius: 5px;
+  padding: 0.3rem 0.45rem;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 991.98px) {
+  .pdf-scroll-viewport {
+    height: 62vh;
+    min-height: 380px;
+    padding: 0.75rem 0.5rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .pdf-scroll-viewport {
+    height: 58vh;
+    min-height: 340px;
+    padding: 0.5rem 0.35rem;
+  }
+  .pdf-toolbar {
+    padding: 0.4rem 0.5rem;
+  }
+  .pdf-annot-popover.open {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 10px !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: none !important;
+  }
+}

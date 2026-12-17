@@ -1,13 +1,18 @@
+import io
+import json
 import shutil
 import tempfile
+import zipfile
 
+from django.core import mail
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from accounts.models import User
 
-from .models import ActivityLog, ReviewFeedback, Submission
+from .models import ActivityLog, PdfAnnotation, PortalNotification, ReviewFeedback, Submission
 
 
 class ReviewWorkflowTests(TestCase):
@@ -41,6 +46,47 @@ class ReviewWorkflowTests(TestCase):
     def _pdf(self, name="paper.pdf"):
         return SimpleUploadedFile(name, b"%PDF-1.4\n%test pdf content\n%%EOF", content_type="application/pdf")
 
+    def _docx(self, name="paper.docx", text="Ashtadhyayi grammatical study"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "[Content_Types].xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                "</Types>",
+            )
+            zf.writestr(
+                "_rels/.rels",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+                'Target="word/document.xml"/>'
+                "</Relationships>",
+            )
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                f"<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>",
+            )
+        return SimpleUploadedFile(
+            name,
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+
+    def _doc(self, name="legacy.doc"):
+        return SimpleUploadedFile(
+            name,
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64,
+            content_type="application/msword",
+        )
+
     def test_full_submission_review_and_revision_lifecycle(self):
         with override_settings(MEDIA_ROOT=self.media_dir):
             # 1. Student submits v1
@@ -73,30 +119,34 @@ class ReviewWorkflowTests(TestCase):
             submission.refresh_from_db()
             self.assertEqual(submission.status, Submission.Status.UNDER_REVIEW)
 
-            # 3. Teacher submits review requesting minor revisions + confidential note
+            # 3. Teacher submits decision "Needs Revision" -> goes to BOTH Scholar and Admin immediately
             self.client.force_login(self.teacher)
+            teacher_detail = self.client.get(reverse("reviews:submission_detail", args=[submission.pk]))
+            self.assertContains(teacher_detail, "Auto-Highlight")
+            self.assertContains(teacher_detail, "Pin Comment")
+            mail.outbox.clear()
             resp = self.client.post(
                 reverse("reviews:submit_review", args=[submission.pk]),
-                {
-                    "recommendation": ReviewFeedback.Recommendation.MINOR_REVISIONS,
-                    "methodology_score": 4,
-                    "iks_sources_score": 5,
-                    "clarity_score": 4,
-                    "comments_for_student": "Please cite Kashika Vritti on page 3.",
-                    "confidential_notes_for_coordinator": "Strong draft, ready after citation fix.",
-                },
+                {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
             )
             self.assertRedirects(resp, reverse("reviews:submission_detail", args=[submission.pk]))
             submission.refresh_from_db()
             self.assertEqual(submission.status, Submission.Status.REVISIONS_REQUESTED)
+            # Both student and coordinator were emailed
+            self.assertTrue(any(self.student.email in m.to for m in mail.outbox))
+            self.assertTrue(any(self.coordinator.email in m.to for m in mail.outbox))
 
-            # 4. Student views detail: sees "Reviewer 1" (not Prof. Acharya), does NOT see confidential note
+            # Admin also sees "Needs Revision (Reviewer)" badge on dashboard
+            self.client.force_login(self.coordinator)
+            admin_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(admin_dash, "Needs Revision (Reviewer)")
+
+            # 4. Student views detail: sees "Reviewer 1" (not Prof. Acharya) and "Needs Revision"
             self.client.force_login(self.student)
             detail = self.client.get(reverse("reviews:submission_detail", args=[submission.pk]))
             self.assertContains(detail, "Reviewer 1")
+            self.assertContains(detail, "Needs Revision")
             self.assertNotContains(detail, "Prof. Acharya")
-            self.assertNotContains(detail, "Strong draft, ready after citation fix.")
-            self.assertContains(detail, "Please cite Kashika Vritti on page 3.")
 
             # 5. Student uploads v2
             resp = self.client.post(
@@ -224,3 +274,872 @@ class ReviewWorkflowTests(TestCase):
             detail = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
             self.assertContains(detail, doc_url)
             self.assertContains(detail, "Open Google Doc")
+
+    def test_pdf_annotations_crud_replies_resolve_and_single_blind(self):
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "title": "Advaita Vedanta Commentary",
+                    "iks_domain": "Vedanta",
+                    "abstract": "Textual analysis.",
+                    "pdf_file": self._pdf("vedanta.pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            sub.assigned_teachers.add(self.teacher)
+            sub.review_visibility = Submission.Visibility.SINGLE_BLIND
+            sub.status = Submission.Status.UNDER_REVIEW
+            sub.save()
+            v1 = sub.latest_version
+
+            list_url = reverse("reviews:version_annotations_api", args=[sub.pk, v1.id])
+
+            # 1. Teacher creates a public highlight + comment and a faculty-only pin
+            self.client.force_login(self.teacher)
+            resp = self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "highlight",
+                        "color": "blue",
+                        "page_number": 1,
+                        "selected_text": "Brahma Sutra Bhashya 1.1.1",
+                        "rects": [{"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.03}],
+                        "body": "Please add edition and page citation.",
+                        "is_internal": False,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 201)
+            pub_id = resp.json()["annotation"]["id"]
+
+            # Pin with empty body is rejected
+            bad_pin = self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "red",
+                        "page_number": 1,
+                        "rects": [{"x": 0.5, "y": 0.5, "w": 0, "h": 0}],
+                        "body": "",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(bad_pin.status_code, 400)
+
+            # Faculty-only internal pin succeeds
+            resp_int = self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "red",
+                        "page_number": 1,
+                        "rects": [{"x": 0.5, "y": 0.5, "w": 0, "h": 0}],
+                        "body": "Internal check for coordinator only.",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(resp_int.status_code, 201)
+            internal_id = resp_int.json()["annotation"]["id"]
+
+            # 2. Student lists annotations: sees only public highlight masked as Reviewer 1
+            self.client.force_login(self.student)
+            get_resp = self.client.get(list_url)
+            self.assertEqual(get_resp.status_code, 200)
+            anns = get_resp.json()["annotations"]
+            self.assertEqual(len(anns), 1)
+            self.assertEqual(anns[0]["id"], pub_id)
+            self.assertEqual(anns[0]["author_label"], "Reviewer 1")
+            self.assertNotIn("Prof. Acharya", json.dumps(anns))
+            self.assertFalse(anns[0]["can_delete"])
+
+            # Student cannot access or reply to internal annotation
+            internal_detail = reverse("reviews:annotation_detail_api", args=[sub.pk, internal_id])
+            internal_reply = reverse("reviews:annotation_reply_api", args=[sub.pk, internal_id])
+            self.assertEqual(
+                self.client.patch(
+                    internal_detail,
+                    data=json.dumps({"is_resolved": True}),
+                    content_type="application/json",
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.post(
+                    internal_reply,
+                    data=json.dumps({"body": "Trying to reply"}),
+                    content_type="application/json",
+                ).status_code,
+                403,
+            )
+
+            # Audit trail on detail page hides internal annotation entry from student
+            detail_resp = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertNotContains(detail_resp, "Internal check for coordinator only.")
+            self.assertNotContains(detail_resp, "Prof. Acharya")
+
+            # 3. Student replies to and resolves the public highlight, but cannot delete teacher's highlight
+            pub_reply_url = reverse("reviews:annotation_reply_api", args=[sub.pk, pub_id])
+            reply_resp = self.client.post(
+                pub_reply_url,
+                data=json.dumps({"body": "Added Motilal Banarsidass edition reference."}),
+                content_type="application/json",
+            )
+            self.assertEqual(reply_resp.status_code, 201)
+            self.assertEqual(len(reply_resp.json()["annotation"]["replies"]), 1)
+
+            pub_detail_url = reverse("reviews:annotation_detail_api", args=[sub.pk, pub_id])
+            resolve_resp = self.client.patch(
+                pub_detail_url,
+                data=json.dumps({"is_resolved": True}),
+                content_type="application/json",
+            )
+            self.assertEqual(resolve_resp.status_code, 200)
+            self.assertTrue(resolve_resp.json()["annotation"]["is_resolved"])
+
+            self.assertEqual(self.client.delete(pub_detail_url).status_code, 403)
+
+            # Student attempting is_internal=True gets forced to False
+            stu_ann = self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "underline",
+                        "color": "green",
+                        "page_number": 1,
+                        "rects": [{"x": 0.2, "y": 0.3, "w": 0.3, "h": 0.02}],
+                        "selected_text": "Key sutra",
+                        "body": "",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(stu_ann.status_code, 201)
+            self.assertFalse(stu_ann.json()["annotation"]["is_internal"])
+
+            # 4. Coordinator sees both annotations and real teacher name, and can delete
+            self.client.force_login(self.coordinator)
+            coord_get = self.client.get(list_url)
+            self.assertEqual(len(coord_get.json()["annotations"]), 3)
+            self.assertIn("Prof. Acharya", json.dumps(coord_get.json()))
+            del_resp = self.client.delete(pub_detail_url)
+            self.assertEqual(del_resp.status_code, 200)
+            self.assertEqual(PdfAnnotation.objects.filter(submission=sub).count(), 2)
+
+    def test_grantha_submission_coordinator_email_and_dashboard_filter(self):
+        with override_settings(
+            MEDIA_ROOT=self.media_dir,
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        ):
+            mail.outbox.clear()
+            self.client.force_login(self.student)
+            resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "submission_type": Submission.SubmissionType.GRANTHA,
+                    "title": "Laghu Siddhanta Kaumudi Critical Edition",
+                    "iks_domain": "Vyakarana",
+                    "abstract": "Annotated edition.",
+                    "pdf_file": self._pdf("grantha.pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            self.assertRedirects(resp, reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertEqual(sub.submission_type, Submission.SubmissionType.GRANTHA)
+
+            # Coordinator received submission email notification AND student received upload confirmation email
+            self.assertTrue(any(self.coordinator.email in m.to for m in mail.outbox))
+            self.assertTrue(any("Grantha" in m.subject for m in mail.outbox))
+            self.assertTrue(any(reverse("reviews:submission_detail", args=[sub.pk]) in m.body for m in mail.outbox))
+            self.assertTrue(any(reverse("reviews:assign_reviewers", args=[sub.pk]) in m.body for m in mail.outbox))
+            self.assertTrue(
+                any(self.student.email in m.to and "Upload Confirmed (v1)" in m.subject for m in mail.outbox)
+            )
+
+            # Coordinator dashboard shows Unassigned + Grantha badge, filters by type, and has no Submit/Revise buttons
+            self.client.force_login(self.coordinator)
+            dash = self.client.get(reverse("reviews:dashboard") + "?type=grantha")
+            self.assertContains(dash, "Laghu Siddhanta Kaumudi Critical Edition")
+            self.assertContains(dash, "Grantha")
+            self.assertContains(dash, "Unassigned")
+            self.assertNotContains(dash, "+ New Submission")
+            self.assertEqual(self.client.get(reverse("reviews:submission_create")).status_code, 403)
+            self.assertEqual(self.client.get(reverse("reviews:upload_revision", args=[sub.pk])).status_code, 403)
+
+            dash_rp = self.client.get(reverse("reviews:dashboard") + "?type=research_paper")
+            self.assertNotContains(dash_rp, "Laghu Siddhanta Kaumudi Critical Edition")
+
+            # CSV export includes Type column
+            csv_resp = self.client.get(reverse("reviews:export_progress_csv"))
+            self.assertIn("Grantha", csv_resp.content.decode("utf-8-sig"))
+
+    def test_multi_reviewer_guard_duplicate_update_and_finalized_revision_lock(self):
+        teacher2 = User.objects.create_user(
+            email="teacher2@sanskrit.ac.in",
+            full_name="Dr. Shastri",
+            password="Password#123",
+            role=User.Role.TEACHER,
+            must_set_password=False,
+        )
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "submission_type": Submission.SubmissionType.RESEARCH_PAPER,
+                    "title": "Mimamsa Hermeneutics",
+                    "iks_domain": "Mimamsa",
+                    "abstract": "Rules of interpretation.",
+                    "pdf_file": self._pdf("mimamsa.pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            sub.assigned_teachers.set([self.teacher, teacher2])
+            sub.status = Submission.Status.UNDER_REVIEW
+            sub.save()
+
+            # Teacher 1 approves -> must NOT prematurely approve while Teacher 2 is pending
+            self.client.force_login(self.teacher)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.UNDER_REVIEW)
+            self.assertEqual(ReviewFeedback.objects.filter(submission=sub).count(), 1)
+
+            # Re-submitting by Teacher 1 updates existing v1 decision instead of creating a duplicate
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            self.assertEqual(ReviewFeedback.objects.filter(submission=sub).count(), 1)
+
+            # Coordinator dashboard shows "1/2 Approved by Reviewers" and "Reviews: 1/2"
+            self.client.force_login(self.coordinator)
+            dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(dash, "1/2 Approved by Reviewers")
+            self.assertContains(dash, "Reviews: 1/2")
+
+            # Teacher 2 selects Needs Revision -> sent to BOTH Scholar and Admin, status becomes REVISIONS_REQUESTED
+            mail.outbox.clear()
+            self.client.force_login(teacher2)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
+            )
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.REVISIONS_REQUESTED)
+            self.assertTrue(any(self.coordinator.email in m.to for m in mail.outbox))
+            self.assertTrue(
+                any(
+                    self.student.email in m.to
+                    and reverse("reviews:submission_detail", args=[sub.pk]) in m.body
+                    and reverse("reviews:upload_revision", args=[sub.pk]) in m.body
+                    for m in mail.outbox
+                )
+            )
+
+            self.client.force_login(self.coordinator)
+            dash_split = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(dash_split, "1/2 Approved by Reviewers")
+            self.assertContains(dash_split, "1/2 Needs Revision")
+
+            # Teacher 2 changes decision to Approved -> tally updates live to 2/2 Approved by Reviewers & status returns to UNDER_REVIEW
+            self.client.force_login(teacher2)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.UNDER_REVIEW)
+            self.client.force_login(self.coordinator)
+            dash_both = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(dash_both, "2/2 Approved by Reviewers")
+            self.assertNotContains(dash_both, "1/2 Needs Revision")
+
+            # Coordinator issues final Needs Revision -> status moves to REVISIONS_REQUESTED
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
+            )
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.REVISIONS_REQUESTED)
+
+            # Scholar sees masked reviewer decision on the revision upload page
+            self.client.force_login(self.student)
+            rev_page = self.client.get(reverse("reviews:upload_revision", args=[sub.pk]))
+            self.assertEqual(rev_page.status_code, 200)
+            self.assertContains(rev_page, "Needs Revision")
+            self.assertNotContains(rev_page, "Dr. Shastri")
+
+            # Scholar uploads v2 -> assigned reviewers, coordinator, AND student all get notified with role links
+            mail.outbox.clear()
+            self.client.post(
+                reverse("reviews:upload_revision", args=[sub.pk]),
+                {
+                    "pdf_file": self._pdf("mimamsa_v2.pdf"),
+                    "response_to_reviewers": "Added Sabara Bhashya quote on p. 2.",
+                },
+            )
+            self.assertTrue(
+                any(self.teacher.email in m.to and "?v=2&as=teacher" in m.body for m in mail.outbox)
+            )
+            self.assertTrue(
+                any(self.coordinator.email in m.to and "?v=2&as=coordinator" in m.body for m in mail.outbox)
+            )
+            self.assertTrue(
+                any(self.student.email in m.to and "Upload Confirmed (v2)" in m.subject for m in mail.outbox)
+            )
+            # Assigned teacher sees Pending v2 in their Needs Action queue and can submit a fresh v2 decision
+            self.client.force_login(self.teacher)
+            t_dash = self.client.get(reverse("reviews:dashboard") + "?needs_action=1")
+            self.assertContains(t_dash, "Mimamsa Hermeneutics")
+            self.assertContains(t_dash, "Pending v2")
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            self.assertEqual(ReviewFeedback.objects.filter(submission=sub, reviewer=self.teacher).count(), 2)
+
+            # Coordinator approves submission -> student receives Congratulations approval email
+            mail.outbox.clear()
+            self.client.force_login(self.coordinator)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.APPROVED)
+            self.assertTrue(
+                any(
+                    self.student.email in m.to
+                    and "Congratulations" in m.subject
+                    and "Congratulations" in m.body
+                    and "approved" in m.body.lower()
+                    for m in mail.outbox
+                )
+            )
+            self.client.force_login(self.teacher)
+            self.assertEqual(self.client.get(reverse("reviews:submit_review", args=[sub.pk])).status_code, 403)
+
+            # Approved paper moves out of Active Queue into the separate Approved tab for Admin & Teacher
+            for staff_user in (self.coordinator, self.teacher):
+                self.client.force_login(staff_user)
+                active_dash = self.client.get(reverse("reviews:dashboard"))
+                self.assertNotContains(active_dash, "Mimamsa Hermeneutics")
+                approved_dash = self.client.get(reverse("reviews:dashboard") + "?tab=approved")
+                self.assertContains(approved_dash, "Mimamsa Hermeneutics")
+
+            self.client.force_login(self.student)
+            self.assertEqual(self.client.get(reverse("reviews:upload_revision", args=[sub.pk])).status_code, 403)
+            detail_resp = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertNotContains(detail_resp, "+ Upload Revision")
+
+    def test_docx_and_doc_upload_validation_preview_and_download(self):
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+
+            # Reject fake .docx and fake .doc files
+            bad_docx = SimpleUploadedFile("fake.docx", b"not a zip file")
+            resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Bad DOCX", "pdf_file": bad_docx},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(Submission.objects.count(), 0)
+
+            bad_doc = SimpleUploadedFile("fake.doc", b"not ole2")
+            resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Bad DOC", "pdf_file": bad_doc},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(Submission.objects.count(), 0)
+
+            # Genuine .docx upload renders mammoth HTML highlight preview + downloads as .docx
+            resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "submission_type": Submission.SubmissionType.RESEARCH_PAPER,
+                    "title": "Word Manuscript Study",
+                    "iks_domain": "Vyakarana",
+                    "abstract": "Uploaded in Word format.",
+                    "pdf_file": self._docx("manuscript.docx", text="Panini Sutra 1.1.1 Vriddhiradaic"),
+                },
+            )
+            sub = Submission.objects.get()
+            self.assertRedirects(resp, reverse("reviews:submission_detail", args=[sub.pk]))
+            v1 = sub.latest_version
+            self.assertEqual(v1.file_ext, ".docx")
+            self.assertEqual(v1.file_format_label, "DOCX")
+
+            detail = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertContains(detail, 'data-viewer-mode="docx-html"')
+            self.assertContains(detail, "Panini Sutra 1.1.1 Vriddhiradaic")
+            self.assertContains(detail, "Download v1 (DOCX)")
+
+            dl = self.client.get(reverse("reviews:download_version_pdf", args=[sub.pk, v1.id]) + "?download=1")
+            self.assertEqual(dl.status_code, 200)
+            self.assertIn("wordprocessingml.document", dl["Content-Type"])
+            self.assertIn(".docx", dl["Content-Disposition"])
+
+            # Upload .doc revision (v2) + attach preview_pdf -> inline serves PDF, download serves original .doc
+            resp_v2 = self.client.post(
+                reverse("reviews:upload_revision", args=[sub.pk]),
+                {
+                    "pdf_file": self._doc("revised.doc"),
+                    "response_to_reviewers": "Uploaded legacy .doc revision.",
+                },
+            )
+            self.assertRedirects(resp_v2, reverse("reviews:submission_detail", args=[sub.pk]))
+            v2 = sub.latest_version
+            self.assertEqual(v2.version_number, 2)
+            self.assertEqual(v2.file_ext, ".doc")
+
+            v2.preview_pdf.save("v2_preview.pdf", ContentFile(b"%PDF-1.4\n%preview\n%%EOF"), save=True)
+            inline_resp = self.client.get(reverse("reviews:download_version_pdf", args=[sub.pk, v2.id]))
+            self.assertEqual(inline_resp["Content-Type"], "application/pdf")
+            self.assertIn("inline", inline_resp["Content-Disposition"])
+
+            dl_doc = self.client.get(reverse("reviews:download_version_pdf", args=[sub.pk, v2.id]) + "?download=1")
+            self.assertEqual(dl_doc["Content-Type"], "application/msword")
+            self.assertIn(".doc", dl_doc["Content-Disposition"])
+
+    def test_ongoing_review_badge_on_admin_and_teacher_dashboards(self):
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "title": "Sankhya Karika Study",
+                    "iks_domain": "Sankhya",
+                    "abstract": "Draft.",
+                    "pdf_file": self._pdf("sankhya.pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            sub.assigned_teachers.add(self.teacher)
+            sub.status = Submission.Status.UNDER_REVIEW
+            sub.save()
+            v1 = sub.latest_version
+
+            # Before commenting, no Ongoing Review badge
+            self.client.force_login(self.teacher)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Ongoing Review")
+
+            # Teacher adds a pinned comment (saved immediately) and leaves without submitting decision
+            list_url = reverse("reviews:version_annotations_api", args=[sub.pk, v1.id])
+            self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "yellow",
+                        "page_number": 1,
+                        "rects": [{"x": 0.4, "y": 0.3, "w": 0, "h": 0}],
+                        "body": "Check Karika 9 reference.",
+                    }
+                ),
+                content_type="application/json",
+            )
+
+            # Both Teacher and Coordinator dashboards show Ongoing Review badge
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Ongoing Review")
+            self.client.force_login(self.coordinator)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Ongoing Review")
+
+            # Once Teacher submits final decision, Ongoing Review badge clears
+            self.client.force_login(self.teacher)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
+            )
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Ongoing Review")
+            self.client.force_login(self.coordinator)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Ongoing Review")
+
+            # After Needs Revision, Teacher can still add more highlights/comments -> Student gets 1 throttled update email
+            mail.outbox.clear()
+            self.client.force_login(self.teacher)
+            # Faculty-only note must NOT email the student
+            self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "red",
+                        "page_number": 1,
+                        "rects": [{"x": 0.2, "y": 0.2, "w": 0, "h": 0}],
+                        "body": "Internal only after decision.",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(len(mail.outbox), 0)
+
+            # Public follow-up highlight emails the student once; immediate second highlight is throttled
+            self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "blue",
+                        "page_number": 1,
+                        "rects": [{"x": 0.5, "y": 0.6, "w": 0, "h": 0}],
+                        "body": "Also check Karika 12 citation.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "yellow",
+                        "page_number": 1,
+                        "rects": [{"x": 0.6, "y": 0.7, "w": 0, "h": 0}],
+                        "body": "And tighten abstract wording.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[0].to, [self.student.email])
+            self.assertIn("Updated Comments", mail.outbox[0].subject)
+
+            # Student immediately sees the newly added comments on the revision upload screen too
+            self.client.force_login(self.student)
+            rev_screen = self.client.get(reverse("reviews:upload_revision", args=[sub.pk]))
+            self.assertContains(rev_screen, "Also check Karika 12 citation.")
+            self.assertContains(rev_screen, "And tighten abstract wording.")
+            self.assertNotContains(rev_screen, "Internal only after decision.")
+
+    def test_annotated_pdf_and_docx_exports_respect_single_blind_and_internal_notes(self):
+        from pypdf import PdfReader, PdfWriter
+
+        # Helper: genuine single-page PDF bytes
+        w = PdfWriter()
+        w.add_blank_page(width=612, height=792)
+        pdf_buf = io.BytesIO()
+        w.write(pdf_buf)
+        real_pdf = SimpleUploadedFile("real.pdf", pdf_buf.getvalue(), content_type="application/pdf")
+
+        # Helper: multi-paragraph genuine DOCX bytes
+        docx_buf = io.BytesIO()
+        with zipfile.ZipFile(docx_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "[Content_Types].xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                "</Types>",
+            )
+            zf.writestr(
+                "_rels/.rels",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+                'Target="word/document.xml"/>'
+                "</Relationships>",
+            )
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body>"
+                "<w:p><w:r><w:t>Introduction to Mimamsa philosophy.</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>Sabara Bhashya explains dharma systematically.</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>Conclusion summarizing Vedic hermeneutics.</w:t></w:r></w:p>"
+                "</w:body></w:document>",
+            )
+        real_docx = SimpleUploadedFile(
+            "multi.docx",
+            docx_buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            # 1. PDF submission + Highlight + Pin + Faculty-Only Pin + Reply
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Export PDF Test", "pdf_file": real_pdf},
+            )
+            sub_pdf = Submission.objects.get(title="Export PDF Test")
+            sub_pdf.assigned_teachers.add(self.teacher)
+            sub_pdf.review_visibility = Submission.Visibility.SINGLE_BLIND
+            sub_pdf.save()
+            v1 = sub_pdf.latest_version
+
+            self.client.force_login(self.teacher)
+            ann_url = reverse("reviews:version_annotations_api", args=[sub_pdf.pk, v1.id])
+            r_hl = self.client.post(
+                ann_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "highlight",
+                        "color": "yellow",
+                        "page_number": 1,
+                        "selected_text": "Key Sanskrit passage",
+                        "rects": [{"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.03}],
+                        "body": "Add translation here.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            hl_id = r_hl.json()["annotation"]["id"]
+            self.client.post(
+                reverse("reviews:annotation_reply_api", args=[sub_pdf.pk, hl_id]),
+                data=json.dumps({"body": "Will cite original verse."}),
+                content_type="application/json",
+            )
+            self.client.post(
+                ann_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "blue",
+                        "page_number": 1,
+                        "rects": [{"x": 0.6, "y": 0.5, "w": 0, "h": 0}],
+                        "body": "Check diagram alignment.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.client.post(
+                ann_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "red",
+                        "page_number": 1,
+                        "rects": [{"x": 0.5, "y": 0.7, "w": 0, "h": 0}],
+                        "body": "Secret faculty remark.",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+
+            export_url = reverse("reviews:export_annotated_version", args=[sub_pdf.pk, v1.id])
+
+            # Student downloads commented PDF: 2 native Acrobat annotations, Reviewer 1 masked, no internal note
+            self.client.force_login(self.student)
+            stu_pdf_resp = self.client.get(export_url + "?format=pdf")
+            self.assertEqual(stu_pdf_resp.status_code, 200)
+            self.assertEqual(stu_pdf_resp["Content-Type"], "application/pdf")
+            reader = PdfReader(io.BytesIO(stu_pdf_resp.content))
+            annots = [a.get_object() for a in reader.pages[0]["/Annots"]]
+            self.assertEqual(len(annots), 2)
+            subtypes = {str(a["/Subtype"]) for a in annots}
+            self.assertEqual(subtypes, {"/Highlight", "/Text"})
+            all_authors = [str(a["/T"]) for a in annots]
+            all_contents = "\n".join(str(a["/Contents"]) for a in annots)
+            self.assertTrue(all(t == "Reviewer 1" for t in all_authors))
+            self.assertNotIn("Prof. Acharya", all_contents)
+            self.assertNotIn("Secret faculty remark.", all_contents)
+            self.assertIn("Add translation here.", all_contents)
+            self.assertIn("Will cite original verse.", all_contents)
+
+            # Coordinator downloads commented PDF: sees all 3 annotations including faculty remark
+            self.client.force_login(self.coordinator)
+            coord_pdf_resp = self.client.get(export_url + "?format=pdf")
+            reader_c = PdfReader(io.BytesIO(coord_pdf_resp.content))
+            self.assertEqual(len(reader_c.pages[0]["/Annots"]), 3)
+
+            # Student can also export a PDF submission as a commented DOCX (for Word / Google Docs)
+            self.client.force_login(self.student)
+            pdf_as_docx = self.client.get(export_url + "?format=docx")
+            self.assertEqual(pdf_as_docx.status_code, 200)
+            self.assertIn("wordprocessingml.document", pdf_as_docx["Content-Type"])
+            with zipfile.ZipFile(io.BytesIO(pdf_as_docx.content), "r") as zf_p:
+                self.assertIn("word/comments.xml", zf_p.namelist())
+                c_xml = zf_p.read("word/comments.xml").decode("utf-8")
+                self.assertIn("Add translation here.", c_xml)
+                self.assertNotIn("Secret faculty remark.", c_xml)
+
+            # 2. DOCX submission + highlight + nearest-text pin + fallback pin + internal pin
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Export DOCX Test", "pdf_file": real_docx},
+            )
+            sub_docx = Submission.objects.get(title="Export DOCX Test")
+            sub_docx.assigned_teachers.add(self.teacher)
+            sub_docx.review_visibility = Submission.Visibility.SINGLE_BLIND
+            sub_docx.save()
+            vd1 = sub_docx.latest_version
+
+            self.client.force_login(self.teacher)
+            ann_d_url = reverse("reviews:version_annotations_api", args=[sub_docx.pk, vd1.id])
+            self.client.post(
+                ann_d_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "highlight",
+                        "color": "yellow",
+                        "page_number": 1,
+                        "selected_text": "Sabara Bhashya explains dharma",
+                        "rects": [{"x": 0.1, "y": 0.3, "w": 0.5, "h": 0.03}],
+                        "body": "Expand on Sabara's definition.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.client.post(
+                ann_d_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "blue",
+                        "page_number": 1,
+                        "selected_text": "Conclusion summarizing Vedic hermeneutics.",
+                        "rects": [{"x": 0.2, "y": 0.8, "w": 0, "h": 0}],
+                        "body": "Strengthen conclusion.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.client.post(
+                ann_d_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "green",
+                        "page_number": 1,
+                        "selected_text": "",
+                        "rects": [{"x": 0.5, "y": 0.1, "w": 0, "h": 0}],
+                        "body": "General pin via proportional fallback.",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.client.post(
+                ann_d_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "red",
+                        "page_number": 1,
+                        "rects": [{"x": 0.5, "y": 0.5, "w": 0, "h": 0}],
+                        "body": "Hidden internal docx note.",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+
+            # Student downloads commented DOCX: valid OOXML with word/comments.xml, 3 comments, Reviewer 1 masked
+            self.client.force_login(self.student)
+            export_d_url = reverse("reviews:export_annotated_version", args=[sub_docx.pk, vd1.id])
+            stu_docx_resp = self.client.get(export_d_url + "?format=docx")
+            self.assertEqual(stu_docx_resp.status_code, 200)
+            self.assertIn("wordprocessingml.document", stu_docx_resp["Content-Type"])
+
+            with zipfile.ZipFile(io.BytesIO(stu_docx_resp.content), "r") as zf:
+                self.assertIn("word/comments.xml", zf.namelist())
+                comments_xml = zf.read("word/comments.xml").decode("utf-8")
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+                ct_xml = zf.read("[Content_Types].xml").decode("utf-8")
+                rels_xml = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+
+            self.assertIn("/word/comments.xml", ct_xml)
+            self.assertIn("comments.xml", rels_xml)
+            self.assertIn("Expand on Sabara", comments_xml)
+            self.assertIn("Strengthen conclusion.", comments_xml)
+            self.assertIn("General pin via proportional fallback.", comments_xml)
+            self.assertIn('w:author="Reviewer 1"', comments_xml)
+            self.assertNotIn("Prof. Acharya", comments_xml)
+            self.assertNotIn("Hidden internal docx note.", comments_xml)
+            self.assertIn("commentRangeStart", doc_xml)
+            self.assertIn("commentReference", doc_xml)
+            self.assertIn('w:val="yellow"', doc_xml)
+
+    def test_dashboard_popup_alerts_for_all_roles_except_student_uploads(self):
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            # 1. Student uploads v1 -> NO popup alert for student, YES popup alert for Coordinator
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Popup Alert Study", "pdf_file": self._pdf("p1.pdf")},
+            )
+            sub = Submission.objects.get()
+            self.assertEqual(PortalNotification.objects.filter(recipient=self.student).count(), 0)
+            stu_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertNotContains(stu_dash, "portalAlertsContainer")
+
+            self.client.force_login(self.coordinator)
+            coord_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(coord_dash, "portalAlertsContainer")
+            self.assertContains(coord_dash, "New Research Paper Submitted")
+
+            # Dismiss coordinator alert via endpoint
+            coord_notif = PortalNotification.objects.filter(recipient=self.coordinator, is_read=False).first()
+            self.assertEqual(
+                self.client.post(reverse("reviews:dismiss_notification", args=[coord_notif.id])).status_code,
+                200,
+            )
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "portalAlertsContainer")
+
+            # 2. Coordinator assigns Teacher -> Teacher gets popup alert
+            self.client.post(
+                reverse("reviews:assign_reviewers", args=[sub.pk]),
+                {
+                    "assigned_teachers": [self.teacher.id],
+                    "review_visibility": Submission.Visibility.SINGLE_BLIND,
+                    "status": Submission.Status.UNDER_REVIEW,
+                },
+            )
+            self.client.force_login(self.teacher)
+            t_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(t_dash, "Assigned for Review")
+            # Opening the submission auto-clears that submission's unread alert
+            self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Assigned for Review")
+
+            # 3. Teacher submits Needs Revision -> both Student and Coordinator get popup alerts
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
+            )
+            self.client.force_login(self.student)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Revision Requested (v1)")
+            self.client.force_login(self.coordinator)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Reviewer Decision: Needs Revision")
+
+            # 4. Student uploads v2 -> still NO upload popup alert for student, YES for Teacher & Coordinator
+            self.client.force_login(self.student)
+            self.client.post(reverse("reviews:dismiss_all_notifications"))
+            self.client.post(
+                reverse("reviews:upload_revision", args=[sub.pk]),
+                {"pdf_file": self._pdf("p2.pdf"), "response_to_reviewers": "Fixed."},
+            )
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "portalAlertsContainer")
+
+            self.client.force_login(self.teacher)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Revision v2 Uploaded")
+
+            # 5. Coordinator approves -> Student gets Congratulations popup alert
+            self.client.force_login(self.coordinator)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            self.client.force_login(self.student)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Congratulations! Submission Approved")

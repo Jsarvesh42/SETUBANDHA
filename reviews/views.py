@@ -1,12 +1,21 @@
 import csv
+import json
+from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_http_methods
 
+from accounts.utils import get_teacher_invite_token
+
+from .converters import generate_pdf_preview, render_docx_to_safe_html
+from .exporters import export_annotated_docx, export_annotated_pdf
 from .forms import (
     AssignReviewersForm,
     ReviewFeedbackForm,
@@ -14,10 +23,24 @@ from .forms import (
     SubmissionCommentForm,
     SubmissionCreateForm,
 )
-from .models import ActivityLog, ReviewFeedback, Submission, SubmissionComment, SubmissionVersion
+from .models import (
+    ActivityLog,
+    AnnotationReply,
+    PdfAnnotation,
+    PortalNotification,
+    ReviewFeedback,
+    Submission,
+    SubmissionComment,
+    SubmissionVersion,
+)
 from .notifications import (
+    notify_coordinator_reviewer_decision,
+    notify_paper_approved,
+    notify_paper_submitted,
     notify_review_submitted,
     notify_revision_uploaded,
+    notify_student_comments_updated,
+    notify_student_upload_confirmed,
     notify_teacher_assigned,
 )
 
@@ -32,36 +55,158 @@ def _can_view_submission(user, submission):
     return False
 
 
+def _maybe_notify_student_of_comment_update(request, submission, version, is_internal):
+    """
+    If a reviewer/admin adds public comments/highlights after Needs Revision is already active,
+    notify the scholar (throttled to at most once every 10 minutes per submission to avoid spam).
+    """
+    if is_internal:
+        return
+    if not (request.user.is_teacher or request.user.is_coordinator):
+        return
+    if submission.status != Submission.Status.REVISIONS_REQUESTED:
+        return
+    cutoff = timezone.now() - timedelta(minutes=10)
+    recently_sent = ActivityLog.objects.filter(
+        submission=submission,
+        action="Notified Scholar of Updated Comments",
+        created_at__gte=cutoff,
+    ).exists()
+    if recently_sent:
+        return
+    ActivityLog.objects.create(
+        submission=submission,
+        actor=request.user,
+        action="Notified Scholar of Updated Comments",
+        details=f"Sent updated feedback alert for v{version.version_number if version else 1}",
+    )
+    notify_student_comments_updated(submission, version, request=request)
+
+
+def _author_label_for(submission, author, viewer):
+    if not author:
+        return ""
+    if (
+        submission.review_visibility == Submission.Visibility.SINGLE_BLIND
+        and not viewer.is_coordinator
+        and author.is_teacher
+        and author.id != viewer.id
+    ):
+        return submission.reviewer_label_for(author, viewer)
+    return author.full_name
+
+
+def _serialize_reply(reply, submission, viewer):
+    return {
+        "id": reply.id,
+        "author_label": _author_label_for(submission, reply.author, viewer),
+        "body": reply.body,
+        "created_at": timezone.localtime(reply.created_at).strftime("%d %b %Y, %H:%M"),
+        "can_delete": viewer.is_coordinator or reply.author_id == viewer.id,
+    }
+
+
+def _serialize_annotation(ann, submission, viewer):
+    replies = [
+        _serialize_reply(r, submission, viewer)
+        for r in ann.replies.select_related("author").all()
+    ]
+    return {
+        "id": ann.id,
+        "version_number": ann.version.version_number,
+        "annotation_type": ann.annotation_type,
+        "color": ann.color,
+        "page_number": ann.page_number,
+        "selected_text": ann.selected_text,
+        "rects": ann.rects_json or [],
+        "body": ann.body,
+        "is_internal": ann.is_internal,
+        "is_resolved": ann.is_resolved,
+        "resolved_by_label": _author_label_for(submission, ann.resolved_by, viewer) if ann.resolved_by else "",
+        "resolved_at": timezone.localtime(ann.resolved_at).strftime("%d %b %Y, %H:%M") if ann.resolved_at else None,
+        "author_label": _author_label_for(submission, ann.author, viewer),
+        "can_edit": viewer.is_coordinator or ann.author_id == viewer.id,
+        "can_delete": viewer.is_coordinator or ann.author_id == viewer.id,
+        "created_at": timezone.localtime(ann.created_at).strftime("%d %b %Y, %H:%M"),
+        "replies": replies,
+    }
+
+
+def _sanitize_rects(raw_rects):
+    if not isinstance(raw_rects, list) or not raw_rects or len(raw_rects) > 200:
+        return None
+    cleaned = []
+    for r in raw_rects:
+        if not isinstance(r, dict):
+            return None
+        try:
+            x = max(0.0, min(1.0, float(r.get("x", 0))))
+            y = max(0.0, min(1.0, float(r.get("y", 0))))
+            w = max(0.0, min(1.0, float(r.get("w", 0))))
+            h = max(0.0, min(1.0, float(r.get("h", 0))))
+        except (TypeError, ValueError):
+            return None
+        cleaned.append({"x": round(x, 5), "y": round(y, 5), "w": round(w, 5), "h": round(h, 5)})
+    return cleaned
+
+
 @login_required
 def dashboard_view(request):
     user = request.user
     status_filter = request.GET.get("status", "").strip()
+    type_filter = request.GET.get("type", "").strip()
     needs_action = request.GET.get("needs_action", "").strip() == "1"
     query = request.GET.get("q", "").strip()
+    is_staff_view = user.is_coordinator or user.is_teacher
+    active_tab = request.GET.get("tab", "").strip().lower()
+    if is_staff_view and status_filter == Submission.Status.APPROVED:
+        active_tab = "approved"
+        status_filter = ""
+    if not is_staff_view or active_tab != "approved":
+        active_tab = "active"
 
     if user.is_coordinator:
-        base_qs = Submission.objects.select_related("student").prefetch_related("assigned_teachers", "versions")
+        base_qs = Submission.objects.select_related("student").prefetch_related(
+            "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
+        )
         action_statuses = [Submission.Status.SUBMITTED, Submission.Status.RESUBMITTED]
     elif user.is_teacher:
-        base_qs = user.assigned_submissions.select_related("student").prefetch_related("assigned_teachers", "versions")
+        base_qs = user.assigned_submissions.select_related("student").prefetch_related(
+            "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
+        )
         action_statuses = [Submission.Status.UNDER_REVIEW, Submission.Status.RESUBMITTED]
     else:
-        base_qs = user.submissions.select_related("student").prefetch_related("assigned_teachers", "versions")
+        base_qs = user.submissions.select_related("student").prefetch_related(
+            "assigned_teachers", "versions", "reviews"
+        )
         action_statuses = [Submission.Status.REVISIONS_REQUESTED]
 
+    active_qs = base_qs.exclude(status=Submission.Status.APPROVED) if is_staff_view else base_qs
+    approved_count = base_qs.filter(status=Submission.Status.APPROVED).count()
+
     counts = {
-        "total": base_qs.count(),
-        "needs_action": base_qs.filter(status__in=action_statuses).count(),
-        "under_review": base_qs.filter(status=Submission.Status.UNDER_REVIEW).count(),
-        "revisions": base_qs.filter(status=Submission.Status.REVISIONS_REQUESTED).count(),
-        "approved": base_qs.filter(status=Submission.Status.APPROVED).count(),
+        "total": active_qs.count(),
+        "needs_action": active_qs.filter(status__in=action_statuses).count(),
+        "under_review": active_qs.filter(status=Submission.Status.UNDER_REVIEW).count(),
+        "revisions": active_qs.filter(status=Submission.Status.REVISIONS_REQUESTED).count(),
+        "approved": approved_count,
     }
 
-    submissions = base_qs
-    if needs_action:
-        submissions = submissions.filter(status__in=action_statuses)
-    elif status_filter:
-        submissions = submissions.filter(status=status_filter)
+    if is_staff_view and active_tab == "approved":
+        submissions = base_qs.filter(status=Submission.Status.APPROVED)
+        needs_action = False
+        status_filter = ""
+    else:
+        submissions = active_qs
+        if needs_action:
+            submissions = submissions.filter(status__in=action_statuses)
+        elif status_filter:
+            submissions = submissions.filter(status=status_filter)
+
+    if type_filter in {c[0] for c in Submission.SubmissionType.choices}:
+        submissions = submissions.filter(submission_type=type_filter)
+    else:
+        type_filter = ""
 
     if query:
         submissions = submissions.filter(
@@ -71,23 +216,94 @@ def dashboard_view(request):
             | Q(student__enrollment_id__icontains=query)
         )
 
+    submission_rows = []
+    for sub in submissions:
+        versions_list = list(sub.versions.all())
+        latest_ver = versions_list[0] if versions_list else None
+        assigned_teachers_list = list(sub.assigned_teachers.all())
+        assigned_ids = {t.id for t in assigned_teachers_list}
+        latest_reviews = [r for r in sub.reviews.all() if latest_ver and r.version_id == latest_ver.id]
+        assigned_latest_reviews = [r for r in latest_reviews if r.reviewer_id in assigned_ids]
+        reviewed_teacher_ids = {r.reviewer_id for r in assigned_latest_reviews}
+        approved_by_reviewers_count = sum(
+            1 for r in assigned_latest_reviews if r.recommendation == ReviewFeedback.Recommendation.APPROVE
+        )
+        needs_rev_by_reviewers_count = sum(
+            1 for r in assigned_latest_reviews if r.recommendation == ReviewFeedback.Recommendation.NEEDS_REVIEW
+        )
+        reviewed_all_ids = {r.reviewer_id for r in latest_reviews}
+        user_reviewed_latest = user.id in reviewed_all_ids
+
+        has_ongoing_review = False
+        if (
+            is_staff_view
+            and latest_ver
+            and sub.status not in {Submission.Status.APPROVED, Submission.Status.REJECTED}
+        ):
+            latest_ann_authors = {
+                a.author_id
+                for a in sub.pdf_annotations.all()
+                if a.version_id == latest_ver.id and (a.author.is_teacher or a.author.is_coordinator)
+            }
+            latest_comment_authors = {
+                c.author_id
+                for c in sub.comments.all()
+                if c.version_id == latest_ver.id and (c.author.is_teacher or c.author.is_coordinator)
+            }
+            staff_commented_ids = latest_ann_authors | latest_comment_authors
+            if user.is_teacher:
+                has_ongoing_review = (user.id in staff_commented_ids) and not user_reviewed_latest
+            elif user.is_coordinator:
+                has_ongoing_review = bool(staff_commented_ids - reviewed_all_ids)
+
+        submission_rows.append(
+            {
+                "submission": sub,
+                "latest_version": latest_ver,
+                "assigned_teachers": assigned_teachers_list,
+                "assigned_count": len(assigned_ids),
+                "reviewed_latest_count": len(reviewed_teacher_ids),
+                "approved_by_reviewers_count": approved_by_reviewers_count,
+                "needs_rev_by_reviewers_count": needs_rev_by_reviewers_count,
+                "user_reviewed_latest": user_reviewed_latest,
+                "has_ongoing_review": has_ongoing_review,
+            }
+        )
+
+    teacher_invite_url = ""
+    if user.is_coordinator:
+        teacher_invite_url = request.build_absolute_uri(
+            reverse("accounts:register_teacher", args=[get_teacher_invite_token()])
+        )
+
+    unread_qs = PortalNotification.objects.filter(recipient=user, is_read=False)
+    if type_filter:
+        unread_qs = unread_qs.filter(Q(submission__isnull=True) | Q(submission__submission_type=type_filter))
+    unread_notifications = list(unread_qs[:5])
+
     return render(
         request,
         "reviews/dashboard.html",
         {
-            "submissions": submissions,
+            "submission_rows": submission_rows,
             "counts": counts,
             "status_choices": Submission.Status.choices,
+            "type_choices": Submission.SubmissionType.choices,
             "status_filter": status_filter,
+            "type_filter": type_filter,
             "needs_action": needs_action,
             "query": query,
+            "is_staff_view": is_staff_view,
+            "active_tab": active_tab,
+            "teacher_invite_url": teacher_invite_url,
+            "unread_notifications": unread_notifications,
         },
     )
 
 
 @login_required
 def submission_create_view(request):
-    if not (request.user.is_student or request.user.is_coordinator):
+    if not request.user.is_student:
         raise PermissionDenied("Only scholars can submit papers.")
 
     form = SubmissionCreateForm(request.POST or None, request.FILES or None)
@@ -97,20 +313,23 @@ def submission_create_view(request):
         submission.status = Submission.Status.SUBMITTED
         submission.save()
 
-        SubmissionVersion.objects.create(
+        version = SubmissionVersion.objects.create(
             submission=submission,
             version_number=1,
             pdf_file=form.cleaned_data["pdf_file"],
             google_docs_url=form.cleaned_data.get("google_docs_url", ""),
             uploaded_by=request.user,
         )
+        generate_pdf_preview(version)
         ActivityLog.objects.create(
             submission=submission,
             actor=request.user,
-            action="Submitted Paper (v1)",
+            action=f"Submitted {submission.get_submission_type_display()} (v1)",
             details=f"Title: {submission.title}",
         )
-        messages.success(request, "Paper submitted (v1) successfully!")
+        notify_paper_submitted(submission, version, request=request)
+        notify_student_upload_confirmed(submission, version, request=request)
+        messages.success(request, f"{submission.get_submission_type_display()} submitted (v1) successfully!")
         return redirect("reviews:submission_detail", pk=submission.pk)
 
     return render(request, "reviews/submission_create.html", {"form": form})
@@ -132,6 +351,11 @@ def submission_detail_view(request, pk):
     )
     if not _can_view_submission(request.user, submission):
         raise PermissionDenied("You do not have access to this submission.")
+
+    # Auto-dismiss unread portal alerts for this submission once opened
+    PortalNotification.objects.filter(
+        recipient=request.user, submission=submission, is_read=False
+    ).update(is_read=True)
 
     versions = submission.versions.all()
     selected_vid = request.GET.get("v")
@@ -166,27 +390,55 @@ def submission_detail_view(request, pk):
 
     logs_display = []
     for log in submission.activity_logs.all():
-        if log.action == "Added Portal Comment (Internal)" and not (
+        if log.action.endswith("(Internal)") and not (
             request.user.is_teacher or request.user.is_coordinator
         ):
             continue
-        actor_label = ""
-        if log.actor:
-            if (
-                submission.review_visibility == Submission.Visibility.SINGLE_BLIND
-                and not request.user.is_coordinator
-                and log.actor.is_teacher
-                and log.actor != request.user
-            ):
-                actor_label = submission.reviewer_label_for(log.actor, request.user)
-            else:
-                actor_label = log.actor.full_name
+        actor_label = _author_label_for(submission, log.actor, request.user) if log.actor else ""
         logs_display.append({"log": log, "actor_label": actor_label})
 
     can_review = (
         request.user.is_coordinator
         or (request.user.is_teacher and submission.assigned_teachers.filter(id=request.user.id).exists())
     )
+    is_finalized = submission.status in {Submission.Status.APPROVED, Submission.Status.REJECTED}
+    can_upload_revision = (request.user.id == submission.student_id) and not is_finalized
+
+    latest_version = versions.first()
+    my_latest_review = (
+        ReviewFeedback.objects.filter(
+            submission=submission, version=latest_version, reviewer=request.user
+        ).first()
+        if (can_review and latest_version)
+        else None
+    )
+    assigned_ids = {t.id for t in submission.assigned_teachers.all()}
+    assigned_latest_reviews = (
+        [
+            fb
+            for fb in submission.reviews.all()
+            if latest_version and fb.version_id == latest_version.id and fb.reviewer_id in assigned_ids
+        ]
+        if latest_version
+        else []
+    )
+    reviewed_latest_ids = {fb.reviewer_id for fb in assigned_latest_reviews}
+    approved_by_reviewers_count = sum(
+        1 for fb in assigned_latest_reviews if fb.recommendation == ReviewFeedback.Recommendation.APPROVE
+    )
+    needs_rev_by_reviewers_count = sum(
+        1 for fb in assigned_latest_reviews if fb.recommendation == ReviewFeedback.Recommendation.NEEDS_REVIEW
+    )
+
+    annotations_count = 0
+    docx_html = ""
+    if active_version:
+        ann_qs = PdfAnnotation.objects.filter(submission=submission, version=active_version)
+        if not (request.user.is_teacher or request.user.is_coordinator):
+            ann_qs = ann_qs.filter(is_internal=False)
+        annotations_count = ann_qs.count()
+        if not active_version.has_pdf_preview and active_version.is_docx:
+            docx_html = render_docx_to_safe_html(active_version)
 
     return render(
         request,
@@ -195,12 +447,21 @@ def submission_detail_view(request, pk):
             "submission": submission,
             "versions": versions,
             "active_version": active_version,
+            "docx_html": docx_html,
             "reviews_display": reviews_display,
             "comments_display": comments_display,
+            "annotations_count": annotations_count,
             "logs_display": logs_display,
             "comment_form": SubmissionCommentForm(),
             "review_form": ReviewFeedbackForm(),
             "can_review": can_review,
+            "is_finalized": is_finalized,
+            "can_upload_revision": can_upload_revision,
+            "my_latest_review": my_latest_review,
+            "assigned_count": len(assigned_ids),
+            "reviewed_latest_count": len(reviewed_latest_ids),
+            "approved_by_reviewers_count": approved_by_reviewers_count,
+            "needs_rev_by_reviewers_count": needs_rev_by_reviewers_count,
         },
     )
 
@@ -232,24 +493,28 @@ def add_comment_view(request, pk):
                 action="Added Portal Comment" + (" (Internal)" if comment.is_internal else ""),
                 details=(f"[{comment.page_ref}] " if comment.page_ref else "") + comment.body[:180],
             )
+            _maybe_notify_student_of_comment_update(request, submission, comment.version, comment.is_internal)
             messages.success(request, "Comment posted.")
         else:
             messages.error(request, "Please enter a valid comment.")
 
     v = request.POST.get("version_number")
-    url = redirect("reviews:submission_detail", pk=submission.pk).url
+    url = reverse("reviews:submission_detail", args=[submission.pk])
     return redirect(f"{url}?v={v}" if v else url)
 
 
 @login_required
 def upload_revision_view(request, pk):
     submission = get_object_or_404(Submission, pk=pk)
-    if submission.student_id != request.user.id and not request.user.is_coordinator:
+    if submission.student_id != request.user.id:
         raise PermissionDenied("Only the submitting scholar can upload a revision.")
 
+    if submission.status in {Submission.Status.APPROVED, Submission.Status.REJECTED}:
+        raise PermissionDenied("This submission has been finalized and can no longer be revised.")
+
+    latest = submission.latest_version
     form = RevisionUploadForm(request.POST or None, request.FILES or None)
     if request.method == "POST" and form.is_valid():
-        latest = submission.latest_version
         next_num = (latest.version_number + 1) if latest else 1
         version = SubmissionVersion.objects.create(
             submission=submission,
@@ -259,6 +524,7 @@ def upload_revision_view(request, pk):
             response_to_reviewers=form.cleaned_data["response_to_reviewers"],
             uploaded_by=request.user,
         )
+        generate_pdf_preview(version)
         submission.status = Submission.Status.RESUBMITTED
         submission.save(update_fields=["status", "updated_at"])
 
@@ -268,11 +534,46 @@ def upload_revision_view(request, pk):
             action=f"Uploaded Revision (v{next_num})",
             details=version.response_to_reviewers[:300],
         )
-        notify_revision_uploaded(submission, version)
+        notify_revision_uploaded(submission, version, request=request)
+        notify_student_upload_confirmed(submission, version, request=request)
+        PortalNotification.objects.filter(
+            recipient=request.user, submission=submission, is_read=False
+        ).update(is_read=True)
         messages.success(request, f"Revision v{next_num} uploaded and reviewers notified.")
         return redirect("reviews:submission_detail", pk=submission.pk)
 
-    return render(request, "reviews/upload_revision.html", {"submission": submission, "form": form})
+    latest_reviews = []
+    open_annotations = []
+    if latest:
+        for fb in submission.reviews.filter(version=latest).select_related("reviewer"):
+            latest_reviews.append(
+                {
+                    "feedback": fb,
+                    "reviewer_label": submission.reviewer_label_for(fb.reviewer, request.user),
+                }
+            )
+        ann_qs = PdfAnnotation.objects.filter(
+            submission=submission, version=latest, is_resolved=False, is_internal=False
+        ).select_related("author")
+        for ann in ann_qs:
+            open_annotations.append(
+                {
+                    "annotation": ann,
+                    "author_label": _author_label_for(submission, ann.author, request.user),
+                }
+            )
+
+    return render(
+        request,
+        "reviews/upload_revision.html",
+        {
+            "submission": submission,
+            "latest_version": latest,
+            "latest_reviews": latest_reviews,
+            "open_annotations": open_annotations,
+            "form": form,
+        },
+    )
 
 
 @login_required
@@ -284,13 +585,24 @@ def submit_review_view(request, pk):
     if not (is_assigned_teacher or request.user.is_coordinator):
         raise PermissionDenied("Only assigned reviewers or coordinators can submit reviews.")
 
+    if (
+        submission.status in {Submission.Status.APPROVED, Submission.Status.REJECTED}
+        and not request.user.is_coordinator
+    ):
+        raise PermissionDenied("This submission has been finalized and reviews are locked.")
+
     latest = submission.latest_version
     if not latest:
         messages.error(request, "Cannot review a submission with no uploaded PDF.")
         return redirect("reviews:submission_detail", pk=submission.pk)
 
-    form = ReviewFeedbackForm(request.POST or None)
+    existing_review = ReviewFeedback.objects.filter(
+        submission=submission, version=latest, reviewer=request.user
+    ).first()
+
+    form = ReviewFeedbackForm(request.POST or None, instance=existing_review)
     if request.method == "POST" and form.is_valid():
+        is_update = existing_review is not None
         feedback = form.save(commit=False)
         feedback.submission = submission
         feedback.version = latest
@@ -299,27 +611,111 @@ def submit_review_view(request, pk):
 
         rec_to_status = {
             ReviewFeedback.Recommendation.APPROVE: Submission.Status.APPROVED,
-            ReviewFeedback.Recommendation.MINOR_REVISIONS: Submission.Status.REVISIONS_REQUESTED,
-            ReviewFeedback.Recommendation.MAJOR_REVISIONS: Submission.Status.REVISIONS_REQUESTED,
-            ReviewFeedback.Recommendation.REJECT: Submission.Status.REJECTED,
+            ReviewFeedback.Recommendation.NEEDS_REVIEW: Submission.Status.REVISIONS_REQUESTED,
         }
-        submission.status = rec_to_status.get(feedback.recommendation, Submission.Status.UNDER_REVIEW)
-        submission.save(update_fields=["status", "updated_at"])
 
-        ActivityLog.objects.create(
-            submission=submission,
-            actor=request.user,
-            action=f"Submitted Review on v{latest.version_number}",
-            details=f"Recommendation: {feedback.get_recommendation_display()}",
-        )
-        notify_review_submitted(submission, feedback)
-        messages.success(request, "Review submitted and scholar notified.")
+        if request.user.is_coordinator:
+            # Admin / Coordinator issues the final status decision to the scholar
+            submission.status = rec_to_status.get(feedback.recommendation, Submission.Status.UNDER_REVIEW)
+            submission.save(update_fields=["status", "updated_at"])
+            ActivityLog.objects.create(
+                submission=submission,
+                actor=request.user,
+                action=f"{'Updated' if is_update else 'Submitted'} Final Decision on v{latest.version_number}",
+                details=f"Decision: {feedback.get_recommendation_display()}",
+            )
+            notify_review_submitted(submission, feedback, request=request)
+            if submission.status == Submission.Status.APPROVED:
+                PortalNotification.objects.filter(
+                    submission=submission, is_read=False
+                ).exclude(recipient=submission.student).update(is_read=True)
+            else:
+                PortalNotification.objects.filter(
+                    recipient=request.user, submission=submission, is_read=False
+                ).update(is_read=True)
+            status_msg = (
+                "Final decision updated and scholar notified."
+                if is_update
+                else "Final decision submitted and scholar notified."
+            )
+        else:
+            # Teacher / Reviewer decision is forwarded to Admin with live tally badges
+            assigned_ids = set(submission.assigned_teachers.values_list("id", flat=True))
+            assigned_reviews = list(
+                ReviewFeedback.objects.filter(
+                    submission=submission, version=latest, reviewer_id__in=assigned_ids
+                )
+            )
+            approved_count = sum(
+                1 for r in assigned_reviews if r.recommendation == ReviewFeedback.Recommendation.APPROVE
+            )
+            needs_rev_count = sum(
+                1 for r in assigned_reviews if r.recommendation == ReviewFeedback.Recommendation.NEEDS_REVIEW
+            )
+            total_assigned = max(1, len(assigned_ids))
+
+            if needs_rev_count > 0:
+                submission.status = Submission.Status.REVISIONS_REQUESTED
+            else:
+                submission.status = Submission.Status.UNDER_REVIEW
+            submission.save(update_fields=["status", "updated_at"])
+
+            if feedback.recommendation == ReviewFeedback.Recommendation.NEEDS_REVIEW:
+                ActivityLog.objects.create(
+                    submission=submission,
+                    actor=request.user,
+                    action=f"{'Updated' if is_update else 'Submitted'} Reviewer Decision on v{latest.version_number}",
+                    details="Decision: Needs Revision (Sent to Scholar & Admin)",
+                )
+                notify_coordinator_reviewer_decision(
+                    submission,
+                    feedback,
+                    approved_count=approved_count,
+                    needs_rev_count=needs_rev_count,
+                    total_assigned=total_assigned,
+                    request=request,
+                )
+                notify_review_submitted(submission, feedback, request=request)
+                status_msg = (
+                    f"Decision {'updated' if is_update else 'submitted'} (Needs Revision) — "
+                    "sent to both the Scholar and Admin."
+                )
+            else:
+                ActivityLog.objects.create(
+                    submission=submission,
+                    actor=request.user,
+                    action=f"{'Updated' if is_update else 'Submitted'} Reviewer Decision on v{latest.version_number}",
+                    details=f"Decision: {feedback.get_recommendation_display()} (Forwarded to Admin)",
+                )
+                notify_coordinator_reviewer_decision(
+                    submission,
+                    feedback,
+                    approved_count=approved_count,
+                    needs_rev_count=needs_rev_count,
+                    total_assigned=total_assigned,
+                    request=request,
+                )
+                status_msg = (
+                    f"Decision {'updated' if is_update else 'submitted'} ({feedback.get_recommendation_display()}) "
+                    "and forwarded to the Admin."
+                )
+
+            PortalNotification.objects.filter(
+                recipient=request.user, submission=submission, is_read=False
+            ).update(is_read=True)
+
+        messages.success(request, status_msg)
         return redirect("reviews:submission_detail", pk=submission.pk)
 
     return render(
         request,
         "reviews/submit_review.html",
-        {"submission": submission, "latest_version": latest, "form": form},
+        {
+            "submission": submission,
+            "latest_version": latest,
+            "existing_review": existing_review,
+            "form": form,
+        },
     )
 
 
@@ -330,6 +726,7 @@ def assign_reviewers_view(request, pk):
 
     submission = get_object_or_404(Submission, pk=pk)
     previous_teacher_ids = set(submission.assigned_teachers.values_list("id", flat=True))
+    previous_status = submission.status
     form = AssignReviewersForm(request.POST or None, instance=submission)
 
     if request.method == "POST" and form.is_valid():
@@ -348,7 +745,16 @@ def assign_reviewers_view(request, pk):
             details=f"Assigned reviewers: {len(current_teachers)} | Visibility: {submission.get_review_visibility_display()} | Status: {submission.get_status_display()}",
         )
         if newly_assigned:
-            notify_teacher_assigned(submission, newly_assigned)
+            notify_teacher_assigned(submission, newly_assigned, request=request)
+        if previous_status != Submission.Status.APPROVED and submission.status == Submission.Status.APPROVED:
+            notify_paper_approved(submission, version=submission.latest_version, request=request)
+            PortalNotification.objects.filter(
+                submission=submission, is_read=False
+            ).exclude(recipient=submission.student).update(is_read=True)
+        else:
+            PortalNotification.objects.filter(
+                recipient=request.user, submission=submission, is_read=False
+            ).update(is_read=True)
 
         messages.success(request, "Reviewer assignment updated.")
         return redirect("reviews:submission_detail", pk=submission.pk)
@@ -362,11 +768,281 @@ def download_version_pdf_view(request, pk, version_id):
     if not _can_view_submission(request.user, submission):
         raise PermissionDenied("You do not have access to this file.")
     version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
-    response = FileResponse(version.pdf_file.open("rb"), content_type="application/pdf")
-    filename = f"sub_{submission.id}_v{version.version_number}.pdf"
-    disposition = "attachment" if request.GET.get("download") == "1" else "inline"
+    want_download = request.GET.get("download") == "1"
+
+    mime_by_ext = {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".doc": "application/msword",
+    }
+
+    if not want_download and not version.is_pdf and version.preview_pdf and version.preview_pdf.name:
+        response = FileResponse(version.preview_pdf.open("rb"), content_type="application/pdf")
+        filename = f"sub_{submission.id}_v{version.version_number}_preview.pdf"
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+    ext = version.file_ext
+    content_type = mime_by_ext.get(ext, "application/octet-stream")
+    response = FileResponse(version.pdf_file.open("rb"), content_type=content_type)
+    filename = f"sub_{submission.id}_v{version.version_number}{ext}"
+    disposition = "attachment" if (want_download or ext != ".pdf") else "inline"
     response["Content-Disposition"] = f'{disposition}; filename="{filename}"'
     return response
+
+
+@login_required
+def export_annotated_version_view(request, pk, version_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this file.")
+    version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
+    fmt = request.GET.get("format", "pdf").strip().lower()
+    is_faculty = request.user.is_teacher or request.user.is_coordinator
+
+    ann_qs = (
+        PdfAnnotation.objects.filter(submission=submission, version=version)
+        .select_related("author", "resolved_by", "version")
+        .prefetch_related("replies__author")
+    )
+    if not is_faculty:
+        ann_qs = ann_qs.filter(is_internal=False)
+    serialized = [_serialize_annotation(ann, submission, request.user) for ann in ann_qs]
+
+    if fmt == "docx":
+        if not version.is_docx and not version.has_pdf_preview:
+            messages.error(request, "Word (.docx) comment export is not available for this file.")
+            return redirect("reviews:submission_detail", pk=submission.pk)
+        data = export_annotated_docx(version, serialized)
+        resp = HttpResponse(
+            data,
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        resp["Content-Disposition"] = f'attachment; filename="sub_{submission.id}_v{version.version_number}_commented.docx"'
+        return resp
+
+    if not version.has_pdf_preview:
+        messages.error(request, "PDF comment export is not available for this file.")
+        return redirect("reviews:submission_detail", pk=submission.pk)
+    data = export_annotated_pdf(version, serialized)
+    resp = HttpResponse(data, content_type="application/pdf")
+    resp["Content-Disposition"] = f'attachment; filename="sub_{submission.id}_v{version.version_number}_commented.pdf"'
+    return resp
+
+
+@login_required
+@require_http_methods(["POST"])
+def dismiss_notification_view(request, notif_id):
+    notif = get_object_or_404(PortalNotification, pk=notif_id, recipient=request.user)
+    if not notif.is_read:
+        notif.is_read = True
+        notif.save(update_fields=["is_read"])
+    return JsonResponse({"ok": True, "id": notif.id})
+
+
+@login_required
+@require_http_methods(["POST"])
+def dismiss_all_notifications_view(request):
+    PortalNotification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    return JsonResponse({"ok": True})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def version_annotations_api_view(request, pk, version_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this submission.")
+    version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
+    is_faculty = request.user.is_teacher or request.user.is_coordinator
+
+    if request.method == "GET":
+        qs = (
+            PdfAnnotation.objects.filter(submission=submission, version=version)
+            .select_related("author", "resolved_by", "version")
+            .prefetch_related("replies__author")
+        )
+        if not is_faculty:
+            qs = qs.filter(is_internal=False)
+        data = [_serialize_annotation(ann, submission, request.user) for ann in qs]
+        return JsonResponse({"annotations": data})
+
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid JSON payload."}, status=400)
+
+    annotation_type = str(payload.get("annotation_type", PdfAnnotation.AnnotationType.HIGHLIGHT)).strip()
+    valid_types = {c[0] for c in PdfAnnotation.AnnotationType.choices}
+    if annotation_type not in valid_types:
+        return JsonResponse({"error": "Invalid annotation type."}, status=400)
+
+    color = str(payload.get("color", PdfAnnotation.Color.YELLOW)).strip()
+    valid_colors = {c[0] for c in PdfAnnotation.Color.choices}
+    if color not in valid_colors:
+        return JsonResponse({"error": "Invalid highlight color."}, status=400)
+
+    try:
+        page_number = int(payload.get("page_number", 1))
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "Invalid page number."}, status=400)
+    if page_number < 1 or page_number > 10000:
+        return JsonResponse({"error": "Page number out of range."}, status=400)
+
+    rects = _sanitize_rects(payload.get("rects"))
+    if rects is None:
+        return JsonResponse({"error": "Valid highlight coordinates are required."}, status=400)
+
+    selected_text = str(payload.get("selected_text", "") or "").strip()[:4000]
+    body = str(payload.get("body", "") or "").strip()[:4000]
+    if annotation_type == PdfAnnotation.AnnotationType.PIN and not body:
+        return JsonResponse({"error": "Please enter a note for the pin."}, status=400)
+
+    is_internal = bool(payload.get("is_internal", False)) if is_faculty else False
+
+    ann = PdfAnnotation.objects.create(
+        submission=submission,
+        version=version,
+        author=request.user,
+        annotation_type=annotation_type,
+        color=color,
+        page_number=page_number,
+        selected_text=selected_text,
+        rects_json=rects,
+        body=body,
+        is_internal=is_internal,
+    )
+
+    snippet = body or selected_text or ann.get_annotation_type_display()
+    ActivityLog.objects.create(
+        submission=submission,
+        actor=request.user,
+        action="Added PDF Annotation" + (" (Internal)" if is_internal else ""),
+        details=f"[v{version.version_number}, p.{page_number}] {snippet[:180]}",
+    )
+    _maybe_notify_student_of_comment_update(request, submission, version, is_internal)
+    return JsonResponse({"annotation": _serialize_annotation(ann, submission, request.user)}, status=201)
+
+
+@login_required
+@require_http_methods(["PATCH", "DELETE"])
+def annotation_detail_api_view(request, pk, annotation_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this submission.")
+
+    ann = get_object_or_404(
+        PdfAnnotation.objects.select_related("author", "resolved_by", "version"),
+        pk=annotation_id,
+        submission=submission,
+    )
+    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    if ann.is_internal and not is_faculty:
+        raise PermissionDenied("You do not have access to this internal note.")
+
+    can_modify = request.user.is_coordinator or ann.author_id == request.user.id
+
+    if request.method == "DELETE":
+        if not can_modify:
+            raise PermissionDenied("Only the author or a coordinator can delete this annotation.")
+        ann_id = ann.id
+        ann.delete()
+        return JsonResponse({"deleted": True, "id": ann_id})
+
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid JSON payload."}, status=400)
+
+    updated_fields = []
+    if "is_resolved" in payload:
+        new_resolved = bool(payload["is_resolved"])
+        if new_resolved != ann.is_resolved:
+            ann.is_resolved = new_resolved
+            ann.resolved_by = request.user if new_resolved else None
+            ann.resolved_at = timezone.now() if new_resolved else None
+            updated_fields.extend(["is_resolved", "resolved_by", "resolved_at"])
+            action_verb = "Resolved" if new_resolved else "Reopened"
+            ActivityLog.objects.create(
+                submission=submission,
+                actor=request.user,
+                action=f"{action_verb} PDF Annotation" + (" (Internal)" if ann.is_internal else ""),
+                details=f"[v{ann.version.version_number}, p.{ann.page_number}] {(ann.body or ann.selected_text)[:160]}",
+            )
+
+    content_keys = {"body", "color", "annotation_type", "is_internal"}
+    if any(k in payload for k in content_keys):
+        if not can_modify:
+            raise PermissionDenied("Only the author or a coordinator can edit this annotation.")
+        if "body" in payload:
+            new_body = str(payload.get("body", "") or "").strip()[:4000]
+            if ann.annotation_type == PdfAnnotation.AnnotationType.PIN and not new_body:
+                return JsonResponse({"error": "Pin note cannot be empty."}, status=400)
+            ann.body = new_body
+            updated_fields.append("body")
+        if "color" in payload:
+            color = str(payload.get("color", "")).strip()
+            if color not in {c[0] for c in PdfAnnotation.Color.choices}:
+                return JsonResponse({"error": "Invalid color."}, status=400)
+            ann.color = color
+            updated_fields.append("color")
+        if "annotation_type" in payload:
+            atype = str(payload.get("annotation_type", "")).strip()
+            if atype not in {c[0] for c in PdfAnnotation.AnnotationType.choices}:
+                return JsonResponse({"error": "Invalid annotation type."}, status=400)
+            ann.annotation_type = atype
+            updated_fields.append("annotation_type")
+        if "is_internal" in payload and is_faculty:
+            ann.is_internal = bool(payload["is_internal"])
+            updated_fields.append("is_internal")
+
+    if updated_fields:
+        updated_fields.append("updated_at")
+        ann.save(update_fields=list(dict.fromkeys(updated_fields)))
+
+    return JsonResponse({"annotation": _serialize_annotation(ann, submission, request.user)})
+
+
+@login_required
+@require_http_methods(["POST"])
+def annotation_reply_api_view(request, pk, annotation_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this submission.")
+
+    ann = get_object_or_404(
+        PdfAnnotation.objects.select_related("author", "resolved_by", "version"),
+        pk=annotation_id,
+        submission=submission,
+    )
+    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    if ann.is_internal and not is_faculty:
+        raise PermissionDenied("You do not have access to this internal note.")
+
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid JSON payload."}, status=400)
+
+    body = str(payload.get("body", "") or "").strip()[:4000]
+    if not body:
+        return JsonResponse({"error": "Reply text cannot be empty."}, status=400)
+
+    reply = AnnotationReply.objects.create(annotation=ann, author=request.user, body=body)
+    ActivityLog.objects.create(
+        submission=submission,
+        actor=request.user,
+        action="Replied to PDF Annotation" + (" (Internal)" if ann.is_internal else ""),
+        details=f"[v{ann.version.version_number}, p.{ann.page_number}] {body[:180]}",
+    )
+    _maybe_notify_student_of_comment_update(request, submission, ann.version, ann.is_internal)
+    return JsonResponse(
+        {
+            "reply": _serialize_reply(reply, submission, request.user),
+            "annotation": _serialize_annotation(ann, submission, request.user),
+        },
+        status=201,
+    )
 
 
 @login_required
@@ -382,6 +1058,7 @@ def export_progress_csv_view(request):
     writer.writerow(
         [
             "Submission ID",
+            "Type",
             "Title",
             "IKS Domain",
             "Scholar Name",
@@ -407,6 +1084,7 @@ def export_progress_csv_view(request):
         writer.writerow(
             [
                 sub.id,
+                sub.get_submission_type_display(),
                 sub.title,
                 sub.iks_domain,
                 sub.student.full_name,

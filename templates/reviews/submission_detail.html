@@ -1,12 +1,21 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}{{ submission.title }} — Setubandha Journal Portal{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/web/pdf_viewer.min.css">
+<link rel="stylesheet" href="{% static 'reviews/pdf_annotator.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
   <div>
-    <div class="d-flex align-items-center gap-2 mb-1">
+    <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
       <a href="{% url 'reviews:dashboard' %}" class="btn btn-sm btn-outline-secondary">&larr; Dashboard</a>
       <span class="badge rounded-pill text-bg-dark">{{ submission.get_status_display }}</span>
+      <span class="badge {% if submission.submission_type == 'grantha' %}text-bg-warning-subtle text-dark border border-warning-subtle{% else %}text-bg-light border text-dark{% endif %}">
+        {{ submission.get_submission_type_display }}
+      </span>
       {% if submission.iks_domain %}
         <span class="badge text-bg-light border text-dark">{{ submission.iks_domain }}</span>
       {% endif %}
@@ -16,13 +25,17 @@
       Scholar: <strong>{{ submission.student.full_name }}</strong>
       {% if submission.student.enrollment_id %}(<code>{{ submission.student.enrollment_id }}</code>){% endif %}
       &bull; Mode: {{ submission.get_review_visibility_display }}
+      {% if user.is_coordinator and submission.assigned_teachers.all %}
+        &bull; Reviewers:
+        {% for t in submission.assigned_teachers.all %}<strong>{{ t.full_name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}
+      {% endif %}
     </div>
   </div>
   <div class="d-flex flex-wrap gap-2">
     {% if user.is_coordinator %}
       <a href="{% url 'reviews:assign_reviewers' submission.pk %}" class="btn btn-outline-dark btn-sm">Assign Reviewers / Status</a>
     {% endif %}
-    {% if user == submission.student or user.is_coordinator %}
+    {% if can_upload_revision %}
       <a href="{% url 'reviews:upload_revision' submission.pk %}" class="btn btn-primary btn-sm">+ Upload Revision (v+)</a>
     {% endif %}
   </div>
@@ -46,9 +59,10 @@
       </div>
     </div>
   </div>
-  <!-- Left Pane: PDF Viewer + Abstract -->
+
+  <!-- Left Pane: Simple Interactive Document Viewer + Abstract -->
   <div class="col-lg-7">
-    <div class="card p-3 mb-3">
+    <div class="card p-2 p-sm-3 mb-3">
       <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
         <div class="d-flex align-items-center gap-2">
           <span class="fw-semibold small text-uppercase text-muted">Paper Version:</span>
@@ -67,10 +81,32 @@
                 Open Google Doc &#8599;
               </a>
             {% endif %}
-            <a href="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}?download=1"
-               class="btn btn-sm btn-outline-primary">
-              Download v{{ active_version.version_number }} PDF
-            </a>
+            <div class="dropdown">
+              <button class="btn btn-sm btn-outline-primary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                Download v{{ active_version.version_number }} ({{ active_version.file_format_label }})
+              </button>
+              <ul class="dropdown-menu dropdown-menu-end">
+                <li>
+                  <a class="dropdown-item small" href="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}?download=1">
+                    Original File ({{ active_version.file_format_label }})
+                  </a>
+                </li>
+                {% if active_version.has_pdf_preview %}
+                <li>
+                  <a class="dropdown-item small" href="{% url 'reviews:export_annotated_version' submission.pk active_version.id %}?format=pdf">
+                    With Comments — PDF (Acrobat)
+                  </a>
+                </li>
+                {% endif %}
+                {% if active_version.is_docx or active_version.has_pdf_preview %}
+                <li>
+                  <a class="dropdown-item small" href="{% url 'reviews:export_annotated_version' submission.pk active_version.id %}?format=docx">
+                    With Comments — Word / Google Docs (.docx)
+                  </a>
+                </li>
+                {% endif %}
+              </ul>
+            </div>
           </div>
         {% endif %}
       </div>
@@ -82,11 +118,104 @@
             {{ active_version.response_to_reviewers|linebreaksbr }}
           </div>
         {% endif %}
-        <iframe class="pdf-frame"
-                src="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}">
-        </iframe>
+
+        {% if active_version.has_pdf_preview %}
+        <div id="pdfAnnotatorRoot"
+             data-viewer-mode="pdf"
+             data-pdf-url="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}"
+             data-annotations-api-url="{% url 'reviews:version_annotations_api' submission.pk active_version.id %}"
+             data-annotation-detail-base-url="{% url 'reviews:submission_detail' submission.pk %}annotations/"
+             data-can-create-internal="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-can-pin="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-csrf-token="{{ csrf_token }}">
+
+          <div class="pdf-viewer-shell">
+            <div class="pdf-toolbar">
+              <div class="pdf-toolbar-group">
+                <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="pdfPrevPage" title="Previous page">&lsaquo;</button>
+                <input type="number" id="pdfPageInput" class="pdf-page-input" min="1" value="1" aria-label="Page number">
+                <span id="pdfPageCount" class="small text-muted">/ —</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="pdfNextPage" title="Next page">&rsaquo;</button>
+              </div>
+              <div class="pdf-toolbar-group">
+                <button type="button" class="btn btn-outline-warning btn-sm py-0 px-2 text-dark" id="pdfAutoHighlightBtn" title="When ON, selecting text highlights it immediately without a popup">
+                  Auto-Highlight: Off
+                </button>
+                {% if user.is_teacher or user.is_coordinator %}
+                  <button type="button" class="btn btn-outline-dark btn-sm py-0 px-2" id="pdfPinModeBtn" title="Click anywhere on a page to pin a comment to that spot">
+                    Pin Comment
+                  </button>
+                {% endif %}
+              </div>
+              <div class="pdf-toolbar-group">
+                <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="pdfZoomOut" title="Zoom out">&minus;</button>
+                <span id="pdfZoomLabel" class="small text-muted px-1">100%</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="pdfZoomIn" title="Zoom in">+</button>
+              </div>
+            </div>
+
+            <div class="pdf-scroll-viewport" id="pdfScrollViewport">
+              <div id="pdfLoadingState" class="text-center text-muted py-5">
+                <div class="spinner-border spinner-border-sm text-secondary mb-2" role="status"></div>
+                <div class="small">Loading document&hellip;</div>
+              </div>
+              <div id="pdfPagesContainer" class="d-flex flex-column align-items-center gap-3"></div>
+              <div id="pdfFallbackWrap" class="w-100" style="display:none;">
+                <iframe class="pdf-frame"
+                        src="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}">
+                </iframe>
+              </div>
+            </div>
+          </div>
+        </div>
+        {% elif docx_html %}
+        <div id="pdfAnnotatorRoot"
+             data-viewer-mode="docx-html"
+             data-pdf-url=""
+             data-annotations-api-url="{% url 'reviews:version_annotations_api' submission.pk active_version.id %}"
+             data-annotation-detail-base-url="{% url 'reviews:submission_detail' submission.pk %}annotations/"
+             data-can-create-internal="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-can-pin="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-csrf-token="{{ csrf_token }}">
+
+          <div class="pdf-viewer-shell">
+            <div class="pdf-toolbar">
+              <span class="badge text-bg-light border text-dark">DOCX</span>
+              <div class="pdf-toolbar-group">
+                <button type="button" class="btn btn-outline-warning btn-sm py-0 px-2 text-dark" id="pdfAutoHighlightBtn" title="When ON, selecting text highlights it immediately without a popup">
+                  Auto-Highlight: Off
+                </button>
+                {% if user.is_teacher or user.is_coordinator %}
+                  <button type="button" class="btn btn-outline-dark btn-sm py-0 px-2" id="pdfPinModeBtn" title="Click anywhere on the document to pin a comment to that spot">
+                    Pin Comment
+                  </button>
+                {% endif %}
+              </div>
+            </div>
+            <div class="pdf-scroll-viewport" id="pdfScrollViewport">
+              <div id="pdfPagesContainer" class="d-flex flex-column align-items-center">
+                <div class="pdf-page-wrap doc-html-sheet" data-page-number="1">
+                  <div class="pdf-annotation-layer"></div>
+                  <div class="doc-html-body">{{ docx_html|safe }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        {% else %}
+        <div class="border rounded p-5 text-center bg-light">
+          <div class="fw-semibold mb-1">Word Document ({{ active_version.file_format_label }})</div>
+          <p class="text-muted small mb-3">
+            Inline preview is unavailable for this {{ active_version.file_format_label }} file on this server. Download it to read locally and post comments or a formal review on the right.
+          </p>
+          <a href="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}?download=1"
+             class="btn btn-primary btn-sm">
+            Download v{{ active_version.version_number }} ({{ active_version.file_format_label }})
+          </a>
+        </div>
+        {% endif %}
       {% else %}
-        <p class="text-muted py-5 text-center">No PDF uploaded yet.</p>
+        <p class="text-muted py-5 text-center">No document uploaded yet.</p>
       {% endif %}
     </div>
 
@@ -98,18 +227,18 @@
     {% endif %}
   </div>
 
-  <!-- Right Pane: Inline Comments, Quick Formal Review, Audit Trail -->
+  <!-- Right Pane: Highlights & Comments, Quick Formal Review, Audit Trail -->
   <div class="col-lg-5">
     <div class="card p-3">
       <ul class="nav nav-pills nav-fill mb-3" role="tablist">
         <li class="nav-item" role="presentation">
           <button class="nav-link active py-1 small fw-semibold" data-bs-toggle="tab" data-bs-target="#tab-comments" type="button">
-            Comments ({{ comments_display|length }})
+            Comments (<span id="pdfAnnotationsTabCount">{{ annotations_count }}</span>)
           </button>
         </li>
         <li class="nav-item" role="presentation">
           <button class="nav-link py-1 small fw-semibold" data-bs-toggle="tab" data-bs-target="#tab-reviews" type="button">
-            Reviews &amp; Decision ({{ reviews_display|length }})
+            Decision ({{ reviews_display|length }})
           </button>
         </li>
         <li class="nav-item" role="presentation">
@@ -120,35 +249,49 @@
       </ul>
 
       <div class="tab-content">
-        <!-- Tab 1: Inline Portal Comments -->
+        <!-- Tab 1: PDF Highlights + General Comments -->
         <div class="tab-pane fade show active" id="tab-comments">
-          <form method="post" action="{% url 'reviews:add_comment' submission.pk %}" class="mb-3 p-2 bg-light rounded border">
-            {% csrf_token %}
-            {% if active_version %}
-              <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
-            {% endif %}
-            <div class="mb-2">
-              {{ comment_form.page_ref }}
-            </div>
-            <div class="mb-2">
-              {{ comment_form.body }}
-            </div>
-            <div class="d-flex justify-content-between align-items-center">
-              {% if user.is_teacher or user.is_coordinator %}
-                <div class="form-check small m-0">
-                  {{ comment_form.is_internal }}
-                  <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">
-                    Faculty-only note (hide from scholar)
-                  </label>
-                </div>
-              {% else %}
-                <span></span>
-              {% endif %}
-              <button type="submit" class="btn btn-primary btn-sm px-3">Post Comment</button>
-            </div>
-          </form>
+          {% if active_version %}
+          <div class="mb-3">
+            <div class="fw-semibold small text-uppercase text-muted mb-2">Document Highlights (v{{ active_version.version_number }})</div>
+            <div id="pdfAnnotationsList" class="d-flex flex-column gap-2" style="max-height: 360px; overflow-y: auto;"></div>
+          </div>
+          <hr class="my-3">
+          {% endif %}
 
-          <div class="d-flex flex-column gap-2" style="max-height: 460px; overflow-y: auto;">
+          <details class="mb-2" id="generalNoteDetails">
+            <summary class="small fw-semibold text-muted" style="cursor: pointer;">
+              + Add General Note ({{ comments_display|length }})
+            </summary>
+            <form method="post" action="{% url 'reviews:add_comment' submission.pk %}" id="generalNoteForm" class="mt-2 p-2 bg-light rounded border">
+              {% csrf_token %}
+              {% if active_version %}
+                <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
+              {% endif %}
+              <div class="mb-2">
+                {{ comment_form.page_ref }}
+              </div>
+              <div class="mb-2">
+                {{ comment_form.body }}
+              </div>
+              <div class="d-flex justify-content-between align-items-center">
+                {% if user.is_teacher or user.is_coordinator %}
+                  <div class="form-check small m-0">
+                    {{ comment_form.is_internal }}
+                    <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">
+                      Faculty-only note
+                    </label>
+                  </div>
+                {% else %}
+                  <span></span>
+                {% endif %}
+                <button type="submit" class="btn btn-primary btn-sm px-3">Post</button>
+              </div>
+            </form>
+          </details>
+
+          {% if comments_display %}
+          <div class="d-flex flex-column gap-2" style="max-height: 240px; overflow-y: auto;">
             {% for item in comments_display %}
               {% with c=item.comment %}
               <div class="p-2 rounded border {% if c.is_internal %}bg-warning-subtle border-warning{% else %}bg-white{% endif %}">
@@ -164,69 +307,100 @@
                 <div class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</div>
               </div>
               {% endwith %}
-            {% empty %}
-              <p class="text-muted small text-center py-3 mb-0">No comments yet. Post a quick note above.</p>
             {% endfor %}
           </div>
+          {% endif %}
         </div>
 
-        <!-- Tab 2: Quick Formal Review + Past Reviews -->
+        <!-- Tab 2: Simple 2-Option Decision + Past Decisions -->
         <div class="tab-pane fade" id="tab-reviews">
+          {% if user.is_coordinator and assigned_count > 0 and submission.latest_version %}
+            <div class="d-flex flex-wrap align-items-center gap-1 mb-2 small">
+              <span class="text-muted">Reviewers (v{{ submission.latest_version.version_number }}):</span>
+              {% if approved_by_reviewers_count > 0 %}
+                <span class="badge text-bg-success-subtle text-success border border-success-subtle">
+                  {% if assigned_count == 1 %}Approved by Reviewer{% else %}{{ approved_by_reviewers_count }}/{{ assigned_count }} Approved{% endif %}
+                </span>
+              {% endif %}
+              {% if needs_rev_by_reviewers_count > 0 %}
+                <span class="badge text-bg-warning-subtle text-dark border border-warning-subtle">
+                  {% if assigned_count == 1 %}Needs Revision (Reviewer){% else %}{{ needs_rev_by_reviewers_count }}/{{ assigned_count }} Needs Revision{% endif %}
+                </span>
+              {% endif %}
+              {% if reviewed_latest_count < assigned_count %}
+                <span class="badge text-bg-light border text-muted">{{ reviewed_latest_count }}/{{ assigned_count }} submitted</span>
+              {% endif %}
+            </div>
+          {% endif %}
+
           {% if can_review and active_version %}
-            <form method="post" action="{% url 'reviews:submit_review' submission.pk %}" class="mb-3 p-3 bg-light rounded border">
-              {% csrf_token %}
-              <div class="fw-semibold small mb-2">Quick Formal Review (v{{ submission.latest_version.version_number }})</div>
-              <div class="row g-2 mb-2">
-                <div class="col-12">
-                  <label class="form-label small mb-1 fw-medium">Decision / Recommendation</label>
-                  {{ review_form.recommendation }}
+            {% if my_latest_review %}
+              <div class="alert alert-success py-2 px-3 small d-flex justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                  <strong>Your decision (v{{ submission.latest_version.version_number }}):</strong>
+                  {{ my_latest_review.get_recommendation_display }}
+                  {% if not is_finalized %}
+                    <div class="text-muted" style="font-size: 0.72rem;">Editable until the next revision is uploaded.</div>
+                  {% endif %}
                 </div>
-                <div class="col-4">
-                  <label class="form-label small mb-1">Method</label>
-                  {{ review_form.methodology_score }}
-                </div>
-                <div class="col-4">
-                  <label class="form-label small mb-1">IKS Sources</label>
-                  {{ review_form.iks_sources_score }}
-                </div>
-                <div class="col-4">
-                  <label class="form-label small mb-1">Clarity</label>
-                  {{ review_form.clarity_score }}
-                </div>
+                {% if not is_finalized or user.is_coordinator %}
+                  <a href="{% url 'reviews:submit_review' submission.pk %}" class="btn btn-outline-success btn-sm py-0 px-2 text-nowrap">
+                    Change
+                  </a>
+                {% endif %}
               </div>
-              <div class="mb-2">
-                {{ review_form.comments_for_student }}
-              </div>
-              <div class="mb-2">
-                {{ review_form.confidential_notes_for_coordinator }}
-              </div>
-              <button type="submit" class="btn btn-success btn-sm w-100">Submit Decision &amp; Notify Scholar</button>
-            </form>
+            {% elif not is_finalized or user.is_coordinator %}
+              <form method="post" action="{% url 'reviews:submit_review' submission.pk %}" class="mb-3 p-3 bg-light rounded border"
+                    data-confirm-title="Confirm Decision"
+                    data-confirm="{% if user.is_coordinator %}Submit your final decision for v{{ submission.latest_version.version_number }} and notify the scholar?{% else %}Submit your decision for v{{ submission.latest_version.version_number }} and forward it to the Admin?{% endif %}">
+                {% csrf_token %}
+                <div class="fw-semibold small mb-1">
+                  {% if user.is_coordinator %}Final Decision{% else %}Reviewer Decision{% endif %} (v{{ submission.latest_version.version_number }}) <span class="text-danger">*</span>
+                </div>
+                <div class="text-muted mb-2" style="font-size: 0.74rem;">
+                  {% if user.is_coordinator %}
+                    Highlight and comment on the document for specific revision notes.
+                  {% else %}
+                    Approved is forwarded to the Admin; Needs Revision notifies both the Scholar and Admin.
+                  {% endif %}
+                </div>
+                <div class="row g-2 mb-2">
+                  {% for val, label in review_form.recommendation.field.choices %}
+                    <div class="col-6">
+                      <input type="radio"
+                             class="btn-check"
+                             name="{{ review_form.recommendation.html_name }}"
+                             id="quick_dec_{{ val }}"
+                             value="{{ val }}"
+                             required>
+                      <label class="btn btn-sm w-100 py-2 {% if val == 'approve' %}btn-outline-success{% else %}btn-outline-warning text-dark{% endif %}" for="quick_dec_{{ val }}">
+                        {{ label }}
+                      </label>
+                    </div>
+                  {% endfor %}
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm w-100">Submit Decision</button>
+              </form>
+            {% endif %}
           {% endif %}
 
           {% for item in reviews_display %}
             {% with fb=item.feedback %}
-            <div class="border rounded p-3 mb-2 bg-white">
-              <div class="d-flex justify-content-between align-items-center mb-1">
+            <div class="border rounded p-2 px-3 mb-2 bg-white">
+              <div class="d-flex justify-content-between align-items-center">
                 <strong class="small">{{ item.reviewer_label }}</strong>
-                <span class="badge text-bg-info">v{{ fb.version.version_number }} &bull; {{ fb.get_recommendation_display }}</span>
+                <span class="badge {% if fb.recommendation == 'approve' %}text-bg-success{% else %}text-bg-warning text-dark{% endif %}">
+                  v{{ fb.version.version_number }} &bull; {{ fb.get_recommendation_display }}
+                </span>
               </div>
-              <div class="small text-muted mb-2">
-                Methodology: {{ fb.methodology_score }}/5 &bull;
-                IKS Sources: {{ fb.iks_sources_score }}/5 &bull;
-                Clarity: {{ fb.clarity_score }}/5
-              </div>
-              <p class="small mb-1">{{ fb.comments_for_student|linebreaksbr }}</p>
-              {% if item.can_see_confidential and fb.confidential_notes_for_coordinator %}
-                <div class="mt-2 p-2 bg-warning-subtle rounded small">
-                  <strong>Confidential Note:</strong> {{ fb.confidential_notes_for_coordinator|linebreaksbr }}
-                </div>
+              {% if fb.comments_for_student %}
+                <p class="small mb-1 mt-1">{{ fb.comments_for_student|linebreaksbr }}</p>
               {% endif %}
-              <div class="text-muted" style="font-size: 0.72rem;">{{ fb.created_at|date:"d M Y, H:i" }}</div>
+              <div class="text-muted mt-1" style="font-size: 0.72rem;">{{ fb.created_at|date:"d M Y, H:i" }}</div>
             </div>
             {% endwith %}
           {% empty %}
-            <p class="text-muted small text-center py-3 mb-0">No formal reviews submitted yet.</p>
+            <p class="text-muted small text-center py-3 mb-0">No decisions submitted yet.</p>
           {% endfor %}
         </div>
 
@@ -257,4 +431,82 @@
     </div>
   </div>
 </div>
+
+<!-- Simple Floating Highlight & Comment Popover -->
+<div id="pdfAnnotPopover" class="pdf-annot-popover" role="dialog" aria-label="Highlight and comment">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <div class="color-swatch-row">
+      <button type="button" class="color-swatch-btn selected" data-color="yellow" title="Yellow"></button>
+      <button type="button" class="color-swatch-btn" data-color="red" title="Red"></button>
+      <button type="button" class="color-swatch-btn" data-color="green" title="Green"></button>
+      <button type="button" class="color-swatch-btn" data-color="blue" title="Blue"></button>
+    </div>
+    <button type="button" class="btn-close btn-sm" id="pdfPopoverCancelBtn" aria-label="Close" style="font-size:0.65rem;"></button>
+  </div>
+  <div id="pdfPopoverQuote" class="pdf-popover-quote"></div>
+  <input type="text" id="pdfPopoverComment" class="form-control form-control-sm mb-2"
+         placeholder="Add a comment (optional) and press Enter...">
+  <div id="pdfPopoverInternalWrap" class="form-check small mb-2" style="display:none;">
+    <input class="form-check-input" type="checkbox" id="pdfPopoverInternal">
+    <label class="form-check-label text-muted" for="pdfPopoverInternal">Faculty-only note</label>
+  </div>
+  <div id="pdfPopoverError" class="text-danger small mb-1"></div>
+  <div class="d-flex justify-content-end">
+    <button type="button" class="btn btn-primary btn-sm px-3" id="pdfPopoverSaveBtn">Highlight</button>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+{% if active_version %}
+{% if active_version.has_pdf_preview %}
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+{% endif %}
+{% if active_version.has_pdf_preview or docx_html %}
+<script src="{% static 'reviews/pdf_annotator.js' %}"></script>
+{% endif %}
+<script>
+  // Auto-save unsent General Note draft across page navigation
+  (function () {
+    const form = document.getElementById("generalNoteForm");
+    const details = document.getElementById("generalNoteDetails");
+    if (!form) return;
+    const key = "setubandha_note_draft_{{ submission.pk }}_{{ active_version.id }}_{{ user.id }}";
+    const pageInput = form.querySelector('[name="page_ref"]');
+    const bodyInput = form.querySelector('[name="body"]');
+    if (!bodyInput) return;
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || "null");
+      if (saved && (saved.body || saved.page_ref)) {
+        if (pageInput && saved.page_ref) pageInput.value = saved.page_ref;
+        if (saved.body) bodyInput.value = saved.body;
+        if (details) details.open = true;
+      }
+    } catch (_) {}
+
+    function saveDraft() {
+      try {
+        const data = {
+          page_ref: pageInput ? pageInput.value : "",
+          body: bodyInput.value,
+        };
+        if (data.body.trim() || data.page_ref.trim()) {
+          localStorage.setItem(key, JSON.stringify(data));
+        } else {
+          localStorage.removeItem(key);
+        }
+      } catch (_) {}
+    }
+
+    if (pageInput) pageInput.addEventListener("input", saveDraft);
+    bodyInput.addEventListener("input", saveDraft);
+    form.addEventListener("submit", function () {
+      try {
+        localStorage.removeItem(key);
+      } catch (_) {}
+    });
+  })();
+</script>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Switch Account — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-5">
+  <div class="col-md-7 col-lg-5">
+    <div class="card p-4 text-center">
+      <h4 class="fw-bold mb-2">Access Restricted</h4>
+      <p class="text-muted small mb-3">
+        {% if user.is_authenticated %}
+          You are currently signed in as <strong>{{ user.full_name }}</strong> ({{ user.get_role_display }}), which does not have access to this page.
+        {% else %}
+          You do not have permission to view this page.
+        {% endif %}
+      </p>
+      <div class="d-flex flex-wrap justify-content-center gap-2">
+        {% if user.is_authenticated %}
+          <form method="post" action="{% url 'accounts:logout' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="btn btn-primary btn-sm px-3">Sign Out &amp; Switch Account</button>
+          </form>
+          <a href="{% url 'reviews:dashboard' %}" class="btn btn-outline-secondary btn-sm">Back to My Dashboard</a>
+        {% else %}
+          <a href="{% url 'accounts:login' %}?next={{ request.get_full_path|urlencode }}" class="btn btn-primary btn-sm px-3">Sign In</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

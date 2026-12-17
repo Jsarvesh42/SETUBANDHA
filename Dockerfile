@@ -5,6 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Optional headless LibreOffice for server-side .doc/.docx -> PDF preview conversion
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libreoffice-writer fonts-dejavu fonts-noto-core && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
