@@ -4,3 +4,4 @@ whitenoise>=6.8
 psycopg[binary]>=3.2
 mammoth>=1.8
 pypdf>=5.0
+django-storages[s3]>=1.14

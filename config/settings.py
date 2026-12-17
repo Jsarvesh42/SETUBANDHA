@@ -1,9 +1,12 @@
 import os
+import sys
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 from django.contrib.messages import constants as message_constants
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_IS_TESTING = "test" in sys.argv
 
 
 def _load_dotenv(path):
@@ -35,6 +38,14 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() in ("1", "true", "yes")
 ALLOWED_HOSTS = [
     h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()
 ]
+RENDER_EXTERNAL_HOSTNAME = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if RENDER_EXTERNAL_HOSTNAME and RENDER_EXTERNAL_HOSTNAME not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+
+SITE_URL = os.environ.get(
+    "SITE_URL",
+    f"https://{RENDER_EXTERNAL_HOSTNAME}" if RENDER_EXTERNAL_HOSTNAME else "http://127.0.0.1:8000",
+).rstrip("/")
 
 _raw_csrf_origins = [
     o.strip() for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
@@ -113,7 +124,43 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-if os.environ.get("POSTGRES_DB"):
+def _parse_database_url(raw_url):
+    """Parse a Postgres DATABASE_URL (e.g. NeonDB / Render) into a Django DATABASES config dict."""
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in ("postgres", "postgresql", "postgresql+psycopg"):
+        raise ValueError(f"Unsupported DATABASE_URL scheme: {parsed.scheme!r}")
+
+    options = {}
+    for key, values in parse_qs(parsed.query, keep_blank_values=False).items():
+        if values:
+            options[key] = values[-1]
+
+    host = parsed.hostname or ""
+    if "sslmode" not in options and host not in ("", "localhost", "127.0.0.1", "db"):
+        options["sslmode"] = "require"
+
+    cfg = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
+        "HOST": host,
+        "PORT": str(parsed.port or 5432),
+        "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "600")),
+        "CONN_HEALTH_CHECKS": True,
+    }
+    if options:
+        cfg["OPTIONS"] = options
+    return cfg
+
+
+_database_url = os.environ.get("DATABASE_URL", "").strip()
+if _database_url and not _IS_TESTING:
+    DATABASES = {"default": _parse_database_url(_database_url)}
+elif os.environ.get("POSTGRES_DB") and not _IS_TESTING:
+    _pg_options = {}
+    if os.environ.get("POSTGRES_SSLMODE"):
+        _pg_options["sslmode"] = os.environ["POSTGRES_SSLMODE"].strip()
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -122,6 +169,9 @@ if os.environ.get("POSTGRES_DB"):
             "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "setubandha"),
             "HOST": os.environ.get("POSTGRES_HOST", "db"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+            "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "600")),
+            "CONN_HEALTH_CHECKS": True,
+            **({"OPTIONS": _pg_options} if _pg_options else {}),
         }
     }
 else:
@@ -155,7 +205,62 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = (
+    Path(os.environ["DJANGO_MEDIA_ROOT"])
+    if os.environ.get("DJANGO_MEDIA_ROOT", "").strip()
+    else (BASE_DIR / "media")
+)
+
+# S3-compatible persistent media storage (Neon Object Storage, Cloudflare R2, AWS S3)
+_s3_endpoint = (
+    os.environ.get("AWS_S3_ENDPOINT_URL", "").strip()
+    or os.environ.get("AWS_ENDPOINT_URL_S3", "").strip()
+    or None
+)
+_s3_region = (
+    os.environ.get("AWS_S3_REGION_NAME", "").strip()
+    or os.environ.get("AWS_REGION", "").strip()
+    or "auto"
+)
+_s3_bucket = os.environ.get("AWS_STORAGE_BUCKET_NAME", "").strip() or (
+    "setubandha-media" if _s3_endpoint and os.environ.get("AWS_ACCESS_KEY_ID") else ""
+)
+_staticfiles_backend = (
+    "django.contrib.staticfiles.storage.StaticFilesStorage"
+    if DEBUG
+    else "whitenoise.storage.CompressedStaticFilesStorage"
+)
+
+if _s3_bucket and not _IS_TESTING:
+    STORAGES = {
+        "default": {
+            "BACKEND": "storages.backends.s3.S3Storage",
+            "OPTIONS": {
+                "bucket_name": _s3_bucket,
+                "access_key": os.environ.get("AWS_ACCESS_KEY_ID", "").strip(),
+                "secret_key": os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip(),
+                "endpoint_url": _s3_endpoint,
+                "region_name": _s3_region,
+                "signature_version": os.environ.get("AWS_S3_SIGNATURE_VERSION", "s3v4").strip(),
+                "addressing_style": os.environ.get("AWS_S3_ADDRESSING_STYLE", "path").strip(),
+                "default_acl": None,
+                "file_overwrite": False,
+                "querystring_auth": True,
+            },
+        },
+        "staticfiles": {
+            "BACKEND": _staticfiles_backend,
+        },
+    }
+elif not DEBUG:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": _staticfiles_backend,
+        },
+    }
 
 LOGIN_URL = "accounts:login"
 LOGIN_REDIRECT_URL = "reviews:dashboard"

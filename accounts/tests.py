@@ -470,3 +470,23 @@ class AccountsFlowTests(TestCase):
         ok = self.client.get(reverse("reviews:dashboard") + "?as=coordinator")
         self.assertEqual(ok.status_code, 200)
         self.assertTrue(ok.wsgi_request.user.is_authenticated)
+
+    def test_neondb_database_url_parsing(self):
+        from config.settings import _parse_database_url
+
+        cfg = _parse_database_url(
+            "postgresql://neondb_owner:p%40ss%2Fword@ep-cool-123.ap-southeast-1.aws.neon.tech:5432/neondb?sslmode=require&channel_binding=require"
+        )
+        self.assertEqual(cfg["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(cfg["NAME"], "neondb")
+        self.assertEqual(cfg["USER"], "neondb_owner")
+        self.assertEqual(cfg["PASSWORD"], "p@ss/word")
+        self.assertEqual(cfg["HOST"], "ep-cool-123.ap-southeast-1.aws.neon.tech")
+        self.assertEqual(cfg["PORT"], "5432")
+        self.assertTrue(cfg["CONN_HEALTH_CHECKS"])
+        self.assertEqual(cfg["OPTIONS"]["sslmode"], "require")
+        self.assertEqual(cfg["OPTIONS"]["channel_binding"], "require")
+
+        # Remote Postgres without explicit sslmode defaults to sslmode=require
+        cfg_default_ssl = _parse_database_url("postgres://u:p@ep-abc.neon.tech/mydb")
+        self.assertEqual(cfg_default_ssl["OPTIONS"]["sslmode"], "require")

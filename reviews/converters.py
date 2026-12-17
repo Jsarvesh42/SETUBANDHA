@@ -96,16 +96,24 @@ def generate_pdf_preview(version):
     if not getattr(settings, "ENABLE_WORD_PDF_CONVERSION", not _is_testing()):
         return False
 
-    try:
-        src_path = version.pdf_file.path
-    except Exception:
-        return False
-
-    if not os.path.isfile(src_path):
-        return False
-
     tmpdir = tempfile.mkdtemp(prefix="setubandha_conv_")
     try:
+        src_path = None
+        try:
+            candidate_path = version.pdf_file.path
+            if os.path.isfile(candidate_path):
+                src_path = candidate_path
+        except (NotImplementedError, AttributeError, ValueError):
+            src_path = None
+
+        # Remote storage fallback (Cloudflare R2 / S3): stage file into tmpdir for conversion
+        if not src_path:
+            ext = version.file_ext or ".docx"
+            staged = os.path.join(tmpdir, f"source{ext}")
+            with version.pdf_file.open("rb") as src_fh, open(staged, "wb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
+            src_path = staged
+
         out_pdf = None
         soffice = _find_soffice()
         if soffice:

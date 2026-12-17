@@ -16,3 +16,5 @@ staticfiles/
 
 # macOS
 .DS_Store
+.neon
+node_modules/
