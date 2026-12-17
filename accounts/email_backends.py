@@ -1,5 +1,7 @@
+import http.cookiejar
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from email.utils import parseaddr
@@ -8,6 +10,21 @@ from django.conf import settings
 from django.core.mail.backends.base import BaseEmailBackend
 
 logger = logging.getLogger(__name__)
+
+
+def _summarize_non_json_response(raw, final_url=""):
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", raw, flags=re.IGNORECASE | re.DOTALL)
+    title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else ""
+    body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.IGNORECASE | re.DOTALL)
+    body = re.sub(r"<[^>]+>", " ", body)
+    body = re.sub(r"\s+", " ", body).strip()
+    snippet = body[:220]
+    parts = [p for p in (title, snippet) if p]
+    detail = " — ".join(parts) if parts else "empty response"
+    host_hint = ""
+    if "accounts.google.com" in final_url:
+        host_hint = " (redirected to Google Sign-In; re-deploy with 'Who has access: Anyone' and use the /exec URL)"
+    return f"Email webhook returned non-JSON response{host_hint}: {detail}"
 
 
 class WebhookEmailBackend(BaseEmailBackend):
@@ -30,6 +47,9 @@ class WebhookEmailBackend(BaseEmailBackend):
                 raise RuntimeError("EMAIL_WEBHOOK_URL is not configured.")
             return 0
 
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+        )
         sent_count = 0
         for message in email_messages:
             recipients = list(message.recipients())
@@ -50,23 +70,23 @@ class WebhookEmailBackend(BaseEmailBackend):
                 req = urllib.request.Request(
                     webhook_url,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": "SetubandhaPortal/1.0",
+                    },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with opener.open(req, timeout=timeout) as resp:
                     raw = resp.read().decode("utf-8", errors="replace").strip()
+                    final_url = resp.geturl() if hasattr(resp, "geturl") else ""
                     if resp.status >= 400:
                         raise RuntimeError(f"Email webhook HTTP {resp.status}: {raw[:200]}")
                     if raw:
                         try:
                             data = json.loads(raw)
                         except json.JSONDecodeError:
-                            # Non-JSON HTML usually means Apps Script deployment permissions
-                            # were not set to "Anyone" or the URL is wrong.
-                            raise RuntimeError(
-                                "Email webhook returned non-JSON response. "
-                                "Ensure the Google Apps Script Web App is deployed with access set to 'Anyone'."
-                            )
+                            raise RuntimeError(_summarize_non_json_response(raw, final_url))
                         if not data.get("ok", False):
                             raise RuntimeError(data.get("error") or f"Email webhook rejected request: {raw[:200]}")
                 sent_count += 1

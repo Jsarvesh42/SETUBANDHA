@@ -503,12 +503,16 @@ class AccountsFlowTests(TestCase):
         captured = {}
 
         class FakeResp:
-            def __init__(self, body, status=200):
+            def __init__(self, body, status=200, url="https://script.googleusercontent.com/macros/echo"):
                 self._body = body.encode("utf-8")
                 self.status = status
+                self._url = url
 
             def read(self):
                 return self._body
+
+            def geturl(self):
+                return self._url
 
             def __enter__(self):
                 return self
@@ -516,7 +520,7 @@ class AccountsFlowTests(TestCase):
             def __exit__(self, *args):
                 return False
 
-        def fake_urlopen(req, timeout=20):
+        def fake_open(self_opener, req, timeout=20):
             captured["url"] = req.full_url
             captured["payload"] = json.loads(req.data.decode("utf-8"))
             return FakeResp('{"ok": true}')
@@ -532,7 +536,7 @@ class AccountsFlowTests(TestCase):
                 body="Your OTP is 123456",
                 to=["scholar@example.com"],
             )
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("urllib.request.OpenerDirector.open", fake_open):
                 sent = backend.send_messages([msg])
 
             self.assertEqual(sent, 1)
@@ -543,11 +547,18 @@ class AccountsFlowTests(TestCase):
             self.assertEqual(captured["payload"]["from_name"], "Setubandha Journal")
 
             # Rejected webhook raises when fail_silently=False
-            with patch("urllib.request.urlopen", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
+            with patch("urllib.request.OpenerDirector.open", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
                 with self.assertRaises(RuntimeError):
                     backend.send_messages([msg])
 
+            # Non-JSON HTML response surfaces the actual title/message cleanly
+            html_err = FakeResp("<html><head><title>Error</title></head><body>Script function not found: doPost</body></html>")
+            with patch("urllib.request.OpenerDirector.open", return_value=html_err):
+                with self.assertRaises(RuntimeError) as ctx:
+                    backend.send_messages([msg])
+                self.assertIn("Script function not found: doPost", str(ctx.exception))
+
             # And suppresses when fail_silently=True
             silent_backend = WebhookEmailBackend(fail_silently=True)
-            with patch("urllib.request.urlopen", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
+            with patch("urllib.request.OpenerDirector.open", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
                 self.assertEqual(silent_backend.send_messages([msg]), 0)
