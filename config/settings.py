@@ -272,15 +272,23 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # Secret invite token for Faculty / Reviewer self-registration URL
 TEACHER_INVITE_TOKEN = os.environ.get("TEACHER_INVITE_TOKEN", "").strip()
 
-# Email / SMTP Configuration (defaults to console output locally if EMAIL_HOST is unset)
+# Email Configuration:
+# 1. HTTPS Webhook (Google Apps Script — recommended for Render Free tier where SMTP ports are blocked)
+# 2. SMTP (Gmail / custom SMTP for local dev or paid hosts)
+# 3. Console output locally if neither is configured
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Setubandha Journal <noreply@sanskrit.ac.in>")
-EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
-if EMAIL_HOST:
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
+EMAIL_WEBHOOK_URL = os.environ.get("EMAIL_WEBHOOK_URL", "").strip()
+EMAIL_WEBHOOK_SECRET = os.environ.get("EMAIL_WEBHOOK_SECRET", "").strip()
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+
+if EMAIL_WEBHOOK_URL and not _IS_TESTING:
+    EMAIL_BACKEND = "accounts.email_backends.WebhookEmailBackend"
+elif EMAIL_HOST:
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
     EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
     EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
     EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
     EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "True").lower() in ("1", "true", "yes")
-    EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "15"))
 else:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"

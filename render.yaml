@@ -16,15 +16,10 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
-      - key: EMAIL_HOST
-        value: smtp.gmail.com
-      - key: EMAIL_PORT
-        value: "587"
-      - key: EMAIL_USE_TLS
-        value: "True"
-      - key: EMAIL_HOST_USER
+      # HTTPS Email Webhook (Google Apps Script — works on Render Free tier where SMTP ports are blocked)
+      - key: EMAIL_WEBHOOK_URL
         sync: false
-      - key: EMAIL_HOST_PASSWORD
+      - key: EMAIL_WEBHOOK_SECRET
         sync: false
       - key: DEFAULT_FROM_EMAIL
         sync: false

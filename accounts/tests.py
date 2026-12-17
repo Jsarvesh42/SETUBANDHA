@@ -490,3 +490,64 @@ class AccountsFlowTests(TestCase):
         # Remote Postgres without explicit sslmode defaults to sslmode=require
         cfg_default_ssl = _parse_database_url("postgres://u:p@ep-abc.neon.tech/mydb")
         self.assertEqual(cfg_default_ssl["OPTIONS"]["sslmode"], "require")
+
+    def test_webhook_email_backend_sends_json_and_handles_errors(self):
+        import json
+        from unittest.mock import patch
+
+        from django.core.mail import EmailMessage
+        from django.test import override_settings
+
+        from accounts.email_backends import WebhookEmailBackend
+
+        captured = {}
+
+        class FakeResp:
+            def __init__(self, body, status=200):
+                self._body = body.encode("utf-8")
+                self.status = status
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=20):
+            captured["url"] = req.full_url
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            return FakeResp('{"ok": true}')
+
+        with override_settings(
+            EMAIL_WEBHOOK_URL="https://script.google.com/macros/s/test-deploy/exec",
+            EMAIL_WEBHOOK_SECRET="top-secret-token",
+            DEFAULT_FROM_EMAIL="Setubandha Journal <setubandharesearch@gmail.com>",
+        ):
+            backend = WebhookEmailBackend(fail_silently=False)
+            msg = EmailMessage(
+                subject="Test OTP",
+                body="Your OTP is 123456",
+                to=["scholar@example.com"],
+            )
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                sent = backend.send_messages([msg])
+
+            self.assertEqual(sent, 1)
+            self.assertEqual(captured["url"], "https://script.google.com/macros/s/test-deploy/exec")
+            self.assertEqual(captured["payload"]["secret"], "top-secret-token")
+            self.assertEqual(captured["payload"]["to"], ["scholar@example.com"])
+            self.assertEqual(captured["payload"]["subject"], "Test OTP")
+            self.assertEqual(captured["payload"]["from_name"], "Setubandha Journal")
+
+            # Rejected webhook raises when fail_silently=False
+            with patch("urllib.request.urlopen", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
+                with self.assertRaises(RuntimeError):
+                    backend.send_messages([msg])
+
+            # And suppresses when fail_silently=True
+            silent_backend = WebhookEmailBackend(fail_silently=True)
+            with patch("urllib.request.urlopen", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
+                self.assertEqual(silent_backend.send_messages([msg]), 0)
