@@ -1,0 +1,113 @@
+import csv
+import io
+
+from django.conf import settings
+from django.core.mail import send_mail
+
+from .models import User
+
+
+def send_otp_email(user, otp_code):
+    """Send a 6-digit login OTP to the user's registered email address."""
+    subject = "Setubandha IKS Journal Portal — Your Login OTP"
+    message = (
+        f"Namaste {user.full_name},\n\n"
+        f"Your one-time login code (OTP) for the Setubandha IKS Journal Review Portal is:\n\n"
+        f"    {otp_code}\n\n"
+        f"This code is valid for 10 minutes. If you did not request this, please ignore this email.\n\n"
+        f"Central Sanskrit University — Setubandha Integrated M.Sc.–Ph.D. (IKS)"
+    )
+    send_mail(
+        subject=subject,
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )
+
+
+def _pick_field(row_lower, candidates):
+    for key in candidates:
+        if key in row_lower and row_lower[key]:
+            return row_lower[key].strip()
+    return ""
+
+
+def import_students_from_csv(file_obj):
+    """
+    Import or update Scholar accounts from a CSV file (e.g., exported from Google Sheets).
+    Returns dict with counts: {'created': int, 'updated': int, 'skipped': int, 'errors': list[str]}.
+    """
+    raw = file_obj.read()
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8-sig")
+    else:
+        text = raw
+
+    reader = csv.DictReader(io.StringIO(text))
+    created = 0
+    updated = 0
+    skipped = 0
+    errors = []
+
+    for idx, row in enumerate(reader, start=2):
+        row_lower = {str(k).strip().lower(): (v or "").strip() for k, v in row.items() if k is not None}
+        email = _pick_field(
+            row_lower,
+            ["email", "email address", "csu email", "csu email address", "registered email", "mail"],
+        ).lower()
+        enrollment_id = _pick_field(
+            row_lower,
+            ["enrollment_id", "enrollment id", "enrollment no", "enrollment number", "enrolment id", "id"],
+        )
+        full_name = _pick_field(
+            row_lower,
+            ["full_name", "full name", "name", "student name", "scholar name"],
+        )
+        batch = _pick_field(row_lower, ["batch", "semester", "cohort", "year"])
+        domain = _pick_field(row_lower, ["department_or_domain", "domain", "iks domain", "shastra", "specialization"])
+
+        if not email:
+            skipped += 1
+            errors.append(f"Row {idx}: Missing email address.")
+            continue
+
+        if not full_name:
+            full_name = email.split("@")[0]
+
+        existing = User.objects.filter(email__iexact=email).first()
+        if not existing and enrollment_id:
+            existing = User.objects.filter(enrollment_id__iexact=enrollment_id).first()
+
+        if existing:
+            changed = False
+            if enrollment_id and existing.enrollment_id != enrollment_id:
+                existing.enrollment_id = enrollment_id
+                changed = True
+            if full_name and existing.full_name != full_name:
+                existing.full_name = full_name
+                changed = True
+            if batch and existing.batch != batch:
+                existing.batch = batch
+                changed = True
+            if domain and existing.department_or_domain != domain:
+                existing.department_or_domain = domain
+                changed = True
+            if changed:
+                existing.save()
+                updated += 1
+            else:
+                skipped += 1
+        else:
+            User.objects.create_user(
+                email=email,
+                full_name=full_name,
+                enrollment_id=enrollment_id or None,
+                role=User.Role.STUDENT,
+                batch=batch,
+                department_or_domain=domain,
+                must_set_password=True,
+            )
+            created += 1
+
+    return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}

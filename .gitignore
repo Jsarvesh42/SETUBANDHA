@@ -1,0 +1,18 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Django local database, media uploads & collected static
+db.sqlite3
+media/
+staticfiles/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store

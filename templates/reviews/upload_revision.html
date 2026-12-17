@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Upload Revision — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <div class="card p-4">
+      <h4 class="fw-bold mb-1">Upload Revised Paper</h4>
+      <p class="text-muted small mb-3">Submission: <strong>{{ submission.title }}</strong></p>
+      <form method="post" enctype="multipart/form-data"
+            data-confirm-title="Confirm Revised Paper Upload"
+            data-confirm="Once uploaded, this revised PDF version cannot be deleted and assigned reviewers will be notified by email. Continue?">
+        {% csrf_token %}
+        {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label fw-medium">{{ field.label }}</label>
+            {{ field }}
+            {% if field.errors %}
+              <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-primary">Upload Revision</button>
+          <a href="{% url 'reviews:submission_detail' submission.pk %}" class="btn btn-outline-secondary">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

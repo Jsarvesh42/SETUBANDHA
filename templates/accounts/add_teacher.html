@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Manage Teachers — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-5">
+    <div class="card p-4">
+      <h5 class="fw-bold mb-2">Add Teacher / Reviewer</h5>
+      <p class="text-muted small">
+        Added teachers can log in using <strong>Email OTP</strong> and set their password on first login.
+      </p>
+      <form method="post">
+        {% csrf_token %}
+        {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label fw-medium">{{ field.label }}</label>
+            {{ field }}
+            {% if field.errors %}
+              <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+        <button type="submit" class="btn btn-primary w-100">Add Teacher</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-7">
+    <div class="card p-4">
+      <h5 class="fw-bold mb-3">Faculty Reviewers ({{ teachers|length }})</h5>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Domain</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for t in teachers %}
+            <tr>
+              <td>{{ t.full_name }}</td>
+              <td>{{ t.email }}</td>
+              <td>{{ t.department_or_domain|default:"—" }}</td>
+              <td>
+                {% if t.must_set_password %}
+                  <span class="badge text-bg-warning">Pending First Login</span>
+                {% else %}
+                  <span class="badge text-bg-success">Active</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="4" class="text-muted text-center py-3">No teachers added yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}New Submission — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <div class="card p-4">
+      <h4 class="fw-bold mb-1">Submit New Paper (v1)</h4>
+      <p class="text-muted small mb-3">Upload your paper as a PDF (up to 25 MB). Your submission will be versioned and tracked.</p>
+      <form method="post" enctype="multipart/form-data"
+            data-confirm-title="Confirm Paper Submission (v1)"
+            data-confirm="Once submitted, version v1 is permanently archived in the review log and cannot be deleted. Please verify your PDF and details before proceeding.">
+        {% csrf_token %}
+        {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label fw-medium">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}
+              <div class="form-text">{{ field.help_text }}</div>
+            {% endif %}
+            {% if field.errors %}
+              <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-primary">Submit Paper</button>
+          <a href="{% url 'reviews:dashboard' %}" class="btn btn-outline-secondary">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

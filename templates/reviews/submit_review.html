@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Submit Review — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <div class="card p-4">
+      <h4 class="fw-bold mb-1">Submit Review Feedback</h4>
+      <p class="text-muted small mb-3">
+        Paper: <strong>{{ submission.title }}</strong> (Reviewing <strong>v{{ latest_version.version_number }}</strong>)
+      </p>
+      <form method="post"
+            data-confirm-title="Confirm Review & Decision"
+            data-confirm="Submitting this review will immediately update the paper's status, record it permanently in the audit log, and email the scholar. Are you sure?">
+        {% csrf_token %}
+        <div class="row g-3 mb-3">
+          <div class="col-md-6">
+            <label class="form-label fw-medium">{{ form.recommendation.label }}</label>
+            {{ form.recommendation }}
+          </div>
+          <div class="col-md-2">
+            <label class="form-label fw-medium">{{ form.methodology_score.label }}</label>
+            {{ form.methodology_score }}
+          </div>
+          <div class="col-md-2">
+            <label class="form-label fw-medium">{{ form.iks_sources_score.label }}</label>
+            {{ form.iks_sources_score }}
+          </div>
+          <div class="col-md-2">
+            <label class="form-label fw-medium">{{ form.clarity_score.label }}</label>
+            {{ form.clarity_score }}
+          </div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-medium">{{ form.comments_for_student.label }}</label>
+          {{ form.comments_for_student }}
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-medium">{{ form.confidential_notes_for_coordinator.label }}</label>
+          {{ form.confidential_notes_for_coordinator }}
+        </div>
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-success">Submit Review</button>
+          <a href="{% url 'reviews:submission_detail' submission.pk %}" class="btn btn-outline-secondary">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

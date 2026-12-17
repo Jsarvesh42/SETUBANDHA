@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Import Students (CSV) — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-5">
+    <div class="card p-4">
+      <h5 class="fw-bold mb-2">Import Scholars from Google Sheet CSV</h5>
+      <p class="text-muted small">
+        In Google Sheets, click <strong>File &rarr; Download &rarr; Comma Separated Values (.csv)</strong> and upload here.
+        New scholars will be prompted to set a password on their first Email OTP login.
+      </p>
+      <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        <div class="mb-3">
+          <label class="form-label fw-medium">{{ form.csv_file.label }}</label>
+          {{ form.csv_file }}
+          <div class="form-text">{{ form.csv_file.help_text }}</div>
+        </div>
+        <button type="submit" class="btn btn-primary w-100">Upload &amp; Sync Scholars</button>
+      </form>
+
+      {% if summary and summary.errors %}
+        <div class="alert alert-warning mt-3 mb-0 small">
+          <strong>Notes / Skipped Rows:</strong>
+          <ul class="mb-0 ps-3">
+            {% for err in summary.errors %}
+              <li>{{ err }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="col-lg-7">
+    <div class="card p-4">
+      <h5 class="fw-bold mb-3">Registered Scholars ({{ students|length }})</h5>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle">
+          <thead>
+            <tr>
+              <th>Enrollment ID</th>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Batch</th>
+              <th>Password Set?</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in students %}
+            <tr>
+              <td><code>{{ s.enrollment_id|default:"—" }}</code></td>
+              <td>{{ s.full_name }}</td>
+              <td>{{ s.email }}</td>
+              <td>{{ s.batch|default:"—" }}</td>
+              <td>
+                {% if s.must_set_password %}
+                  <span class="badge text-bg-warning">Pending First Login</span>
+                {% else %}
+                  <span class="badge text-bg-success">Active</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="5" class="text-muted text-center py-3">No scholars imported yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}{{ submission.title }} — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+  <div>
+    <div class="d-flex align-items-center gap-2 mb-1">
+      <a href="{% url 'reviews:dashboard' %}" class="btn btn-sm btn-outline-secondary">&larr; Dashboard</a>
+      <span class="badge rounded-pill text-bg-dark">{{ submission.get_status_display }}</span>
+      {% if submission.iks_domain %}
+        <span class="badge text-bg-light border text-dark">{{ submission.iks_domain }}</span>
+      {% endif %}
+    </div>
+    <h4 class="fw-bold mb-1">{{ submission.title }}</h4>
+    <div class="text-muted small">
+      Scholar: <strong>{{ submission.student.full_name }}</strong>
+      {% if submission.student.enrollment_id %}(<code>{{ submission.student.enrollment_id }}</code>){% endif %}
+      &bull; Mode: {{ submission.get_review_visibility_display }}
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    {% if user.is_coordinator %}
+      <a href="{% url 'reviews:assign_reviewers' submission.pk %}" class="btn btn-outline-dark btn-sm">Assign Reviewers / Status</a>
+    {% endif %}
+    {% if user == submission.student or user.is_coordinator %}
+      <a href="{% url 'reviews:upload_revision' submission.pk %}" class="btn btn-primary btn-sm">+ Upload Revision (v+)</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="row g-3">
+  <!-- 4-Step Visual Progress Stepper -->
+  <div class="col-12">
+    <div class="stepper">
+      <div class="step-item {% if submission.status == 'submitted' %}active{% else %}done{% endif %}">
+        1. Submitted
+      </div>
+      <div class="step-item {% if submission.status == 'under_review' %}active{% elif submission.status == 'revisions_requested' or submission.status == 'resubmitted' or submission.status == 'approved' %}done{% endif %}">
+        2. Under Review
+      </div>
+      <div class="step-item {% if submission.status == 'revisions_requested' or submission.status == 'resubmitted' %}active{% elif submission.status == 'approved' %}done{% endif %}">
+        3. Revision Loop
+      </div>
+      <div class="step-item {% if submission.status == 'approved' %}done{% elif submission.status == 'rejected' %}rejected{% endif %}">
+        {% if submission.status == 'rejected' %}4. Rejected{% else %}4. Approved{% endif %}
+      </div>
+    </div>
+  </div>
+  <!-- Left Pane: PDF Viewer + Abstract -->
+  <div class="col-lg-7">
+    <div class="card p-3 mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
+        <div class="d-flex align-items-center gap-2">
+          <span class="fw-semibold small text-uppercase text-muted">Paper Version:</span>
+          {% for v in versions %}
+            <a href="?v={{ v.version_number }}"
+               class="btn btn-sm {% if active_version and active_version.id == v.id %}btn-dark{% else %}btn-outline-secondary{% endif %}">
+              v{{ v.version_number }}
+            </a>
+          {% endfor %}
+        </div>
+        {% if active_version %}
+          <div class="d-flex flex-wrap gap-2">
+            {% if active_version.google_docs_url %}
+              <a href="{{ active_version.google_docs_url }}" target="_blank" rel="noopener noreferrer"
+                 class="btn btn-sm btn-outline-success">
+                Open Google Doc &#8599;
+              </a>
+            {% endif %}
+            <a href="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}?download=1"
+               class="btn btn-sm btn-outline-primary">
+              Download v{{ active_version.version_number }} PDF
+            </a>
+          </div>
+        {% endif %}
+      </div>
+
+      {% if active_version %}
+        {% if active_version.response_to_reviewers %}
+          <div class="alert alert-info py-2 px-3 small mb-2">
+            <strong>Scholar's Response to Reviewers (v{{ active_version.version_number }}):</strong>
+            {{ active_version.response_to_reviewers|linebreaksbr }}
+          </div>
+        {% endif %}
+        <iframe class="pdf-frame"
+                src="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}">
+        </iframe>
+      {% else %}
+        <p class="text-muted py-5 text-center">No PDF uploaded yet.</p>
+      {% endif %}
+    </div>
+
+    {% if submission.abstract %}
+    <div class="card p-3">
+      <h6 class="fw-bold mb-1">Abstract</h6>
+      <p class="mb-0 small text-secondary">{{ submission.abstract|linebreaksbr }}</p>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Right Pane: Inline Comments, Quick Formal Review, Audit Trail -->
+  <div class="col-lg-5">
+    <div class="card p-3">
+      <ul class="nav nav-pills nav-fill mb-3" role="tablist">
+        <li class="nav-item" role="presentation">
+          <button class="nav-link active py-1 small fw-semibold" data-bs-toggle="tab" data-bs-target="#tab-comments" type="button">
+            Comments ({{ comments_display|length }})
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link py-1 small fw-semibold" data-bs-toggle="tab" data-bs-target="#tab-reviews" type="button">
+            Reviews &amp; Decision ({{ reviews_display|length }})
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link py-1 small fw-semibold" data-bs-toggle="tab" data-bs-target="#tab-logs" type="button">
+            Audit Trail ({{ logs_display|length }})
+          </button>
+        </li>
+      </ul>
+
+      <div class="tab-content">
+        <!-- Tab 1: Inline Portal Comments -->
+        <div class="tab-pane fade show active" id="tab-comments">
+          <form method="post" action="{% url 'reviews:add_comment' submission.pk %}" class="mb-3 p-2 bg-light rounded border">
+            {% csrf_token %}
+            {% if active_version %}
+              <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
+            {% endif %}
+            <div class="mb-2">
+              {{ comment_form.page_ref }}
+            </div>
+            <div class="mb-2">
+              {{ comment_form.body }}
+            </div>
+            <div class="d-flex justify-content-between align-items-center">
+              {% if user.is_teacher or user.is_coordinator %}
+                <div class="form-check small m-0">
+                  {{ comment_form.is_internal }}
+                  <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">
+                    Faculty-only note (hide from scholar)
+                  </label>
+                </div>
+              {% else %}
+                <span></span>
+              {% endif %}
+              <button type="submit" class="btn btn-primary btn-sm px-3">Post Comment</button>
+            </div>
+          </form>
+
+          <div class="d-flex flex-column gap-2" style="max-height: 460px; overflow-y: auto;">
+            {% for item in comments_display %}
+              {% with c=item.comment %}
+              <div class="p-2 rounded border {% if c.is_internal %}bg-warning-subtle border-warning{% else %}bg-white{% endif %}">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                  <span class="fw-semibold small">{{ item.author_label }}</span>
+                  <div class="d-flex gap-1">
+                    {% if c.version %}<span class="badge text-bg-light border">v{{ c.version.version_number }}</span>{% endif %}
+                    {% if c.page_ref %}<span class="badge text-bg-info">{{ c.page_ref }}</span>{% endif %}
+                    {% if c.is_internal %}<span class="badge text-bg-warning">Faculty Only</span>{% endif %}
+                  </div>
+                </div>
+                <p class="small mb-1">{{ c.body|linebreaksbr }}</p>
+                <div class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</div>
+              </div>
+              {% endwith %}
+            {% empty %}
+              <p class="text-muted small text-center py-3 mb-0">No comments yet. Post a quick note above.</p>
+            {% endfor %}
+          </div>
+        </div>
+
+        <!-- Tab 2: Quick Formal Review + Past Reviews -->
+        <div class="tab-pane fade" id="tab-reviews">
+          {% if can_review and active_version %}
+            <form method="post" action="{% url 'reviews:submit_review' submission.pk %}" class="mb-3 p-3 bg-light rounded border">
+              {% csrf_token %}
+              <div class="fw-semibold small mb-2">Quick Formal Review (v{{ submission.latest_version.version_number }})</div>
+              <div class="row g-2 mb-2">
+                <div class="col-12">
+                  <label class="form-label small mb-1 fw-medium">Decision / Recommendation</label>
+                  {{ review_form.recommendation }}
+                </div>
+                <div class="col-4">
+                  <label class="form-label small mb-1">Method</label>
+                  {{ review_form.methodology_score }}
+                </div>
+                <div class="col-4">
+                  <label class="form-label small mb-1">IKS Sources</label>
+                  {{ review_form.iks_sources_score }}
+                </div>
+                <div class="col-4">
+                  <label class="form-label small mb-1">Clarity</label>
+                  {{ review_form.clarity_score }}
+                </div>
+              </div>
+              <div class="mb-2">
+                {{ review_form.comments_for_student }}
+              </div>
+              <div class="mb-2">
+                {{ review_form.confidential_notes_for_coordinator }}
+              </div>
+              <button type="submit" class="btn btn-success btn-sm w-100">Submit Decision &amp; Notify Scholar</button>
+            </form>
+          {% endif %}
+
+          {% for item in reviews_display %}
+            {% with fb=item.feedback %}
+            <div class="border rounded p-3 mb-2 bg-white">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <strong class="small">{{ item.reviewer_label }}</strong>
+                <span class="badge text-bg-info">v{{ fb.version.version_number }} &bull; {{ fb.get_recommendation_display }}</span>
+              </div>
+              <div class="small text-muted mb-2">
+                Methodology: {{ fb.methodology_score }}/5 &bull;
+                IKS Sources: {{ fb.iks_sources_score }}/5 &bull;
+                Clarity: {{ fb.clarity_score }}/5
+              </div>
+              <p class="small mb-1">{{ fb.comments_for_student|linebreaksbr }}</p>
+              {% if item.can_see_confidential and fb.confidential_notes_for_coordinator %}
+                <div class="mt-2 p-2 bg-warning-subtle rounded small">
+                  <strong>Confidential Note:</strong> {{ fb.confidential_notes_for_coordinator|linebreaksbr }}
+                </div>
+              {% endif %}
+              <div class="text-muted" style="font-size: 0.72rem;">{{ fb.created_at|date:"d M Y, H:i" }}</div>
+            </div>
+            {% endwith %}
+          {% empty %}
+            <p class="text-muted small text-center py-3 mb-0">No formal reviews submitted yet.</p>
+          {% endfor %}
+        </div>
+
+        <!-- Tab 3: Audit Trail -->
+        <div class="tab-pane fade" id="tab-logs">
+          <ul class="list-group list-group-flush small" style="max-height: 580px; overflow-y: auto;">
+            {% for item in logs_display %}
+              {% with log=item.log %}
+              <li class="list-group-item px-0">
+                <div class="d-flex justify-content-between">
+                  <strong>{{ log.action }}</strong>
+                  <span class="text-muted">{{ log.created_at|date:"d M, H:i" }}</span>
+                </div>
+                {% if item.actor_label %}
+                  <div class="text-muted">By: {{ item.actor_label }}</div>
+                {% endif %}
+                {% if log.details %}
+                  <div class="text-secondary mt-1">{{ log.details }}</div>
+                {% endif %}
+              </li>
+              {% endwith %}
+            {% empty %}
+              <li class="list-group-item px-0 text-muted">No activity recorded yet.</li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
