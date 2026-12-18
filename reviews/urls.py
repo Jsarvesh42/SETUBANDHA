@@ -24,6 +24,11 @@ urlpatterns = [
         name="export_annotated_version",
     ),
     path(
+        "submissions/<int:pk>/version/<int:version_id>/import-gdoc-comments/",
+        views.import_gdoc_comments_view,
+        name="import_gdoc_comments",
+    ),
+    path(
         "submissions/<int:pk>/version/<int:version_id>/annotations/",
         views.version_annotations_api_view,
         name="version_annotations_api",

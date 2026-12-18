@@ -7,6 +7,7 @@ from django.contrib.messages import constants as message_constants
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 _IS_TESTING = "test" in sys.argv
+IS_TESTING = _IS_TESTING
 
 
 def _load_dotenv(path):

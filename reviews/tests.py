@@ -1242,3 +1242,105 @@ class ReviewWorkflowTests(TestCase):
                 )
                 self.assertEqual(exp_docx.status_code, 200)
                 self.assertIn("wordprocessingml.document", exp_docx["Content-Type"])
+
+    def test_import_google_doc_comments_with_author_badge_and_replies(self):
+        import zipfile
+        from unittest.mock import patch
+        from pypdf import PdfWriter
+
+        # Build a genuine Google-Docs-style exported .docx with comment, reply, author names, and quoted range
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p>"
+            "<w:r><w:t>Intro text </w:t></w:r>"
+            '<w:commentRangeStart w:id="0"/>'
+            "<w:r><w:t>Panini Sutra 1.1.1</w:t></w:r>"
+            '<w:commentRangeEnd w:id="0"/>'
+            '<w:r><w:commentReference w:id="0"/></w:r>'
+            "</w:p></w:body></w:document>"
+        )
+        comments_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            '<w:comment w:id="0" w:author="Dr. Kavita Sharma" w:date="2026-01-10T09:00:00Z">'
+            '<w:p w14:paraId="AAAA0001"><w:r><w:t>Please cite Kasika commentary here.</w:t></w:r></w:p>'
+            "</w:comment>"
+            '<w:comment w:id="1" w:author="Prof. Nair" w:date="2026-01-11T10:00:00Z">'
+            '<w:p w14:paraId="AAAA0002"><w:r><w:t>Agreed, add Nyasa reference too.</w:t></w:r></w:p>'
+            "</w:comment>"
+            "</w:comments>"
+        )
+        ext_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">'
+            '<w15:commentEx w15:paraId="AAAA0001" w15:done="0"/>'
+            '<w15:commentEx w15:paraId="AAAA0002" w15:paraIdParent="AAAA0001" w15:done="0"/>'
+            "</w15:commentsEx>"
+        )
+        docx_buf = io.BytesIO()
+        with zipfile.ZipFile(docx_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", doc_xml)
+            zf.writestr("word/comments.xml", comments_xml)
+            zf.writestr("word/commentsExtended.xml", ext_xml)
+        fake_gdoc_docx = docx_buf.getvalue()
+
+        w = PdfWriter()
+        w.add_blank_page(width=612, height=792)
+        pdf_buf = io.BytesIO()
+        w.write(pdf_buf)
+
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "title": "GDoc Previous Review Study",
+                    "pdf_file": SimpleUploadedFile("gdoc_paper.pdf", pdf_buf.getvalue(), content_type="application/pdf"),
+                    "google_docs_url": "https://docs.google.com/document/d/1TestDocId123456789/edit",
+                },
+            )
+            sub = Submission.objects.get()
+            ver = sub.latest_version
+
+            # Detail page shows Import Google Doc Comments button
+            self.client.force_login(self.coordinator)
+            detail = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertContains(detail, "Import Google Doc Comments")
+
+            # Run import -> extracts parent comment + reply with exact original names
+            import_url = reverse("reviews:import_gdoc_comments", args=[sub.pk, ver.id])
+            with patch("reviews.gdocs_importer.fetch_google_doc_docx", return_value=("1TestDocId123456789", fake_gdoc_docx)):
+                resp = self.client.post(import_url)
+                self.assertEqual(resp.status_code, 302)
+                # Second import is idempotent (no duplicates)
+                self.client.post(import_url)
+
+            api_resp = self.client.get(reverse("reviews:version_annotations_api", args=[sub.pk, ver.id]))
+            self.assertEqual(api_resp.status_code, 200)
+            anns = api_resp.json()["annotations"]
+            self.assertEqual(len(anns), 1)
+            self.assertEqual(anns[0]["author_label"], "Dr. Kavita Sharma")
+            self.assertTrue(anns[0]["is_imported_from_previous_review"])
+            self.assertEqual(anns[0]["selected_text"], "Panini Sutra 1.1.1")
+            self.assertIn("Kasika", anns[0]["body"])
+            self.assertEqual(len(anns[0]["replies"]), 1)
+            self.assertEqual(anns[0]["replies"][0]["author_label"], "Prof. Nair")
+            self.assertIn("Nyasa", anns[0]["replies"][0]["body"])
+
+            # Imported comments do NOT falsely trigger Ongoing Review badge on Admin dashboard
+            dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertNotContains(dash, "Ongoing Review")
+
+            # Exported annotated PDF preserves the badge and commenter name
+            from pypdf import PdfReader
+
+            exp = self.client.get(reverse("reviews:export_annotated_version", args=[sub.pk, ver.id]) + "?format=pdf")
+            self.assertEqual(exp.status_code, 200)
+            exp_reader = PdfReader(io.BytesIO(exp.content))
+            annots = [a.get_object() for a in exp_reader.pages[0].get("/Annots", [])]
+            self.assertEqual(len(annots), 1)
+            self.assertEqual(str(annots[0].get("/T")), "Dr. Kavita Sharma")
+            self.assertIn("Extracted from previous review", str(annots[0].get("/Contents")))
+            self.assertIn("Prof. Nair", str(annots[0].get("/Contents")))

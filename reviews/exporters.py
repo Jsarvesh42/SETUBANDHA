@@ -49,6 +49,8 @@ def _format_comment_lines(ann):
     lines = []
     if ann.get("annotation_type") == "pin":
         lines.append(f"[Pinned on Page {ann.get('page_number', 1)}]")
+    if ann.get("is_imported_from_previous_review"):
+        lines.append("[Extracted from previous review]")
     if ann.get("is_internal"):
         lines.append("[Faculty Only]")
     if ann.get("is_resolved"):
@@ -97,6 +99,7 @@ def export_annotated_pdf(version, annotations_data):
         "strikethrough": "/StrikeOut",
     }
 
+    margin_note_counts = {}
     for ann in annotations_data:
         page_idx = max(0, min(num_pages - 1, int(ann.get("page_number", 1)) - 1))
         page = writer.pages[page_idx]
@@ -113,10 +116,17 @@ def export_annotated_pdf(version, annotations_data):
         author_label = ann.get("author_label") or "Reviewer"
         contents_text = "\n".join(_format_comment_lines(ann))
         rects = ann.get("rects") or []
+        is_margin_fallback = False
         if not rects:
-            continue
+            if ann.get("is_imported_from_previous_review") or ann.get("body"):
+                slot = margin_note_counts.get(page_idx, 0)
+                margin_note_counts[page_idx] = slot + 1
+                rects = [{"x": 0.94, "y": min(0.92, 0.08 + slot * 0.055)}]
+                is_margin_fallback = True
+            else:
+                continue
 
-        if ann.get("annotation_type") == "pin":
+        if ann.get("annotation_type") == "pin" or is_margin_fallback:
             pt = rects[0]
             cx = llx + float(pt.get("x", 0.5)) * pw
             cy = ury - float(pt.get("y", 0.5)) * ph

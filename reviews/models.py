@@ -366,6 +366,13 @@ class PdfAnnotation(models.Model):
         help_text="Internal faculty note (hidden from Scholar).",
     )
     is_resolved = models.BooleanField(default=False)
+    external_author_name = models.CharField(
+        max_length=150,
+        blank=True,
+        help_text="Original commenter's name when imported from an external review (e.g., Google Docs).",
+    )
+    is_imported_from_previous_review = models.BooleanField(default=False)
+    external_source_id = models.CharField(max_length=160, blank=True, db_index=True)
     resolved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -397,6 +404,8 @@ class AnnotationReply(models.Model):
         on_delete=models.CASCADE,
         related_name="annotation_replies",
     )
+    external_author_name = models.CharField(max_length=150, blank=True)
+    external_source_id = models.CharField(max_length=160, blank=True, db_index=True)
     body = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
 

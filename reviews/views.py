@@ -2,6 +2,7 @@ import csv
 import json
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
@@ -21,6 +22,7 @@ from .drive_archive import (
     open_version_file,
 )
 from .exporters import export_annotated_docx, export_annotated_pdf
+from .gdocs_importer import import_google_doc_comments_for_version
 from .forms import (
     AssignReviewersForm,
     ReviewFeedbackForm,
@@ -102,9 +104,14 @@ def _author_label_for(submission, author, viewer):
 
 
 def _serialize_reply(reply, submission, viewer):
+    author_label = (
+        reply.external_author_name
+        if reply.external_author_name
+        else _author_label_for(submission, reply.author, viewer)
+    )
     return {
         "id": reply.id,
-        "author_label": _author_label_for(submission, reply.author, viewer),
+        "author_label": author_label,
         "body": reply.body,
         "created_at": timezone.localtime(reply.created_at).strftime("%d %b %Y, %H:%M"),
         "can_delete": viewer.is_coordinator or reply.author_id == viewer.id,
@@ -116,6 +123,11 @@ def _serialize_annotation(ann, submission, viewer):
         _serialize_reply(r, submission, viewer)
         for r in ann.replies.select_related("author").all()
     ]
+    author_label = (
+        ann.external_author_name
+        if ann.external_author_name
+        else _author_label_for(submission, ann.author, viewer)
+    )
     return {
         "id": ann.id,
         "version_number": ann.version.version_number,
@@ -127,9 +139,10 @@ def _serialize_annotation(ann, submission, viewer):
         "body": ann.body,
         "is_internal": ann.is_internal,
         "is_resolved": ann.is_resolved,
+        "is_imported_from_previous_review": ann.is_imported_from_previous_review,
         "resolved_by_label": _author_label_for(submission, ann.resolved_by, viewer) if ann.resolved_by else "",
         "resolved_at": timezone.localtime(ann.resolved_at).strftime("%d %b %Y, %H:%M") if ann.resolved_at else None,
-        "author_label": _author_label_for(submission, ann.author, viewer),
+        "author_label": author_label,
         "can_edit": viewer.is_coordinator or ann.author_id == viewer.id,
         "can_delete": viewer.is_coordinator or ann.author_id == viewer.id,
         "created_at": timezone.localtime(ann.created_at).strftime("%d %b %Y, %H:%M"),
@@ -248,7 +261,9 @@ def dashboard_view(request):
             latest_ann_authors = {
                 a.author_id
                 for a in sub.pdf_annotations.all()
-                if a.version_id == latest_ver.id and (a.author.is_teacher or a.author.is_coordinator)
+                if a.version_id == latest_ver.id
+                and not a.is_imported_from_previous_review
+                and (a.author.is_teacher or a.author.is_coordinator)
             }
             latest_comment_authors = {
                 c.author_id
@@ -326,6 +341,14 @@ def submission_create_view(request):
             uploaded_by=request.user,
         )
         generate_pdf_preview(version)
+        gdoc_note = ""
+        if version.google_docs_url and not getattr(settings, "IS_TESTING", False):
+            try:
+                res = import_google_doc_comments_for_version(version, actor=request.user)
+                if res["imported"]:
+                    gdoc_note = f" Extracted {res['imported']} comment(s) from the linked Google Doc."
+            except Exception:
+                pass
         ActivityLog.objects.create(
             submission=submission,
             actor=request.user,
@@ -334,7 +357,10 @@ def submission_create_view(request):
         )
         notify_paper_submitted(submission, version, request=request)
         notify_student_upload_confirmed(submission, version, request=request)
-        messages.success(request, f"{submission.get_submission_type_display()} submitted (v1) successfully!")
+        messages.success(
+            request,
+            f"{submission.get_submission_type_display()} submitted (v1) successfully!{gdoc_note}",
+        )
         return redirect("reviews:submission_detail", pk=submission.pk)
 
     return render(request, "reviews/submission_create.html", {"form": form})
@@ -536,6 +562,14 @@ def upload_revision_view(request, pk):
             uploaded_by=request.user,
         )
         generate_pdf_preview(version)
+        gdoc_note = ""
+        if version.google_docs_url and not getattr(settings, "IS_TESTING", False):
+            try:
+                res = import_google_doc_comments_for_version(version, actor=request.user)
+                if res["imported"]:
+                    gdoc_note = f" Extracted {res['imported']} comment(s) from the linked Google Doc."
+            except Exception:
+                pass
         submission.status = Submission.Status.RESUBMITTED
         submission.save(update_fields=["status", "updated_at"])
 
@@ -550,7 +584,7 @@ def upload_revision_view(request, pk):
         PortalNotification.objects.filter(
             recipient=request.user, submission=submission, is_read=False
         ).update(is_read=True)
-        messages.success(request, f"Revision v{next_num} uploaded and reviewers notified.")
+        messages.success(request, f"Revision v{next_num} uploaded and reviewers notified.{gdoc_note}")
         return redirect("reviews:submission_detail", pk=submission.pk)
 
     latest_reviews = []
@@ -826,6 +860,35 @@ def archive_submission_drive_view(request, pk):
             "Could not archive to Google Drive. Ensure the updated Google Apps Script with Drive permissions is deployed.",
         )
     return redirect("reviews:submission_detail", pk=submission.pk)
+
+
+@login_required
+@require_http_methods(["POST"])
+def import_gdoc_comments_view(request, pk, version_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this submission.")
+    version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
+    if not version.google_docs_url:
+        messages.warning(request, "No Google Docs link is attached to this version.")
+        return redirect(f"{reverse('reviews:submission_detail', args=[submission.pk])}?v={version.version_number}")
+
+    try:
+        res = import_google_doc_comments_for_version(version, actor=request.user)
+        if res["imported"] or res["replies_imported"]:
+            messages.success(
+                request,
+                f"Extracted {res['imported']} comment(s) and {res['replies_imported']} reply(ies) "
+                f"from the linked Google Doc into the PDF editor.",
+            )
+        elif res["total_found"] == 0:
+            messages.info(request, "No comments were found in the linked Google Doc.")
+        else:
+            messages.info(request, "All comments from the linked Google Doc are already imported.")
+    except Exception as exc:
+        messages.error(request, str(exc))
+
+    return redirect(f"{reverse('reviews:submission_detail', args=[submission.pk])}?v={version.version_number}")
 
 
 @login_required

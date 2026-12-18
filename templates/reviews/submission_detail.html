@@ -98,6 +98,14 @@
                  class="btn btn-sm btn-outline-success">
                 Open Google Doc &#8599;
               </a>
+              <form method="post"
+                    action="{% url 'reviews:import_gdoc_comments' submission.pk active_version.id %}"
+                    class="m-0">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-outline-secondary">
+                  Import Google Doc Comments
+                </button>
+              </form>
             {% endif %}
             <div class="dropdown">
               <button class="btn btn-sm btn-outline-primary dropdown-toggle" type="button" data-bs-toggle="dropdown">

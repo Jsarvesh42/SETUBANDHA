@@ -337,6 +337,59 @@
     });
   }
 
+  function findTextLayerRects(wrap, quoteText) {
+    if (!quoteText) return [];
+    const textLayer = wrap.querySelector(".textLayer");
+    if (!textLayer) return [];
+    const normQuery = quoteText.replace(/\s+/g, " ").trim().toLowerCase();
+    if (normQuery.length < 3) return [];
+
+    const spans = Array.from(textLayer.querySelectorAll("span")).filter(function (s) {
+      return s.textContent && s.textContent.trim().length > 0;
+    });
+    if (!spans.length) return [];
+
+    let full = "";
+    const meta = [];
+    spans.forEach(function (span) {
+      const part = span.textContent.replace(/\s+/g, " ");
+      if (full.length > 0 && !full.endsWith(" ") && !part.startsWith(" ")) {
+        full += " ";
+      }
+      const start = full.length;
+      full += part;
+      meta.push({ span: span, start: start, end: full.length });
+    });
+
+    const fullLower = full.toLowerCase();
+    let idx = fullLower.indexOf(normQuery);
+    let matchLen = normQuery.length;
+    if (idx === -1 && normQuery.length > 30) {
+      const prefix = normQuery.slice(0, 30);
+      idx = fullLower.indexOf(prefix);
+      matchLen = prefix.length;
+    }
+    if (idx === -1) return [];
+
+    const matchEnd = idx + matchLen;
+    const wrapRect = wrap.getBoundingClientRect();
+    if (!wrapRect.width || !wrapRect.height) return [];
+
+    const rects = [];
+    meta.forEach(function (m) {
+      if (m.end <= idx || m.start >= matchEnd) return;
+      const r = m.span.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return;
+      rects.push({
+        x: clamp((r.left - wrapRect.left) / wrapRect.width, 0, 1),
+        y: clamp((r.top - wrapRect.top) / wrapRect.height, 0, 1),
+        w: clamp(r.width / wrapRect.width, 0, 1),
+        h: clamp(r.height / wrapRect.height, 0, 1),
+      });
+    });
+    return rects;
+  }
+
   function renderPageAnnotations(pageNum) {
     const wrap = pagesContainer.querySelector('.pdf-page-wrap[data-page-number="' + pageNum + '"]');
     if (!wrap) return;
@@ -378,7 +431,13 @@
           return;
         }
 
-        (ann.rects || []).forEach(function (r) {
+        let rectsToDraw = ann.rects && ann.rects.length ? ann.rects : [];
+        if (!rectsToDraw.length && ann.is_imported_from_previous_review && ann.selected_text) {
+          rectsToDraw = findTextLayerRects(wrap, ann.selected_text);
+          ann._computedRects = rectsToDraw;
+        }
+
+        rectsToDraw.forEach(function (r) {
           const div = document.createElement("div");
           div.className =
             "pdf-hl-rect color-" +
@@ -408,7 +467,8 @@
     if (options.scrollPdf) {
       const wrap = pagesContainer.querySelector('.pdf-page-wrap[data-page-number="' + ann.page_number + '"]');
       if (wrap) {
-        const firstRect = (ann.rects && ann.rects[0]) || { y: 0 };
+        const firstRect =
+          (ann.rects && ann.rects[0]) || (ann._computedRects && ann._computedRects[0]) || { y: 0 };
         viewportEl.scrollTo({
           top: Math.max(0, wrap.offsetTop + firstRect.y * wrap.offsetHeight - 100),
           behavior: "smooth",
@@ -761,11 +821,16 @@
           : "";
 
       card.innerHTML =
-        '<div class="d-flex justify-content-between align-items-center gap-1 mb-1">' +
-        '  <span class="fw-semibold small">' +
+        '<div class="d-flex justify-content-between align-items-start gap-1 mb-1 flex-wrap">' +
+        '  <div class="d-flex flex-wrap align-items-center gap-1">' +
+        '    <span class="fw-semibold small">' +
         (ann.annotation_type === "pin" ? '<span class="badge rounded-pill text-bg-dark me-1" style="font-size:0.65rem;">#' + (annotations.indexOf(ann) + 1) + "</span>" : "") +
         escapeHtml(ann.author_label) +
         "</span>" +
+        (ann.is_imported_from_previous_review
+          ? '<span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size:0.65rem;">Extracted from previous review</span>'
+          : "") +
+        "  </div>" +
         '  <div class="d-flex gap-1">' +
         '    <span class="badge text-bg-light border" style="font-size:0.68rem;">p. ' + ann.page_number + "</span>" +
         (ann.is_internal ? '<span class="badge text-bg-warning" style="font-size:0.68rem;">Faculty</span>' : "") +
