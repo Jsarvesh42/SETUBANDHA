@@ -774,121 +774,151 @@
     }
   });
 
-  // Sidebar rendering
+  // Sidebar rendering (Highlighted Comments first, then Pinned Comments)
+  function buildAnnotationCard(ann) {
+    const card = document.createElement("div");
+    card.className =
+      "annot-card color-" +
+      ann.color +
+      (ann.id === activeAnnotationId ? " is-active" : "") +
+      (ann.is_resolved ? " is-resolved" : "") +
+      (ann.is_internal ? " is-internal" : "");
+    card.dataset.annotationId = String(ann.id);
+
+    const quote =
+      ann.selected_text && ann.selected_text.length > 160
+        ? ann.selected_text.slice(0, 157) + "..."
+        : ann.selected_text;
+
+    const repliesHtml =
+      ann.replies && ann.replies.length
+        ? '<div class="annot-reply-list">' +
+          ann.replies
+            .map(function (r) {
+              return (
+                '<div class="annot-reply-item">' +
+                '<div class="d-flex justify-content-between">' +
+                '<strong style="font-size:0.73rem;">' + escapeHtml(r.author_label) + "</strong>" +
+                '<span class="text-muted" style="font-size:0.68rem;">' + escapeHtml(r.created_at) + "</span>" +
+                "</div>" +
+                "<div>" + escapeHtml(r.body).replace(/\n/g, "<br>") + "</div>" +
+                "</div>"
+              );
+            })
+            .join("") +
+          "</div>"
+        : "";
+
+    card.innerHTML =
+      '<div class="d-flex justify-content-between align-items-start gap-1 mb-1 flex-wrap">' +
+      '  <div class="d-flex flex-wrap align-items-center gap-1">' +
+      '    <span class="fw-semibold small">' +
+      (ann.annotation_type === "pin" ? '<span class="badge rounded-pill text-bg-dark me-1" style="font-size:0.65rem;">#' + (annotations.indexOf(ann) + 1) + "</span>" : "") +
+      escapeHtml(ann.author_label) +
+      "</span>" +
+      (ann.is_imported_from_previous_review
+        ? '<span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size:0.65rem;">Extracted from previous review</span>'
+        : "") +
+      "  </div>" +
+      '  <div class="d-flex gap-1">' +
+      '    <span class="badge text-bg-light border" style="font-size:0.68rem;">p. ' + ann.page_number + "</span>" +
+      (ann.is_internal ? '<span class="badge text-bg-warning" style="font-size:0.68rem;">Faculty</span>' : "") +
+      (ann.is_resolved ? '<span class="badge text-bg-success" style="font-size:0.68rem;">Resolved</span>' : "") +
+      "  </div>" +
+      "</div>" +
+      (quote ? '<div class="annot-quote">&ldquo;' + escapeHtml(quote) + "&rdquo;</div>" : "") +
+      (ann.body
+        ? '<div class="small mb-1">' + escapeHtml(ann.body).replace(/\n/g, "<br>") + "</div>"
+        : "") +
+      '<div class="d-flex justify-content-between align-items-center mt-1">' +
+      '  <span class="text-muted" style="font-size:0.7rem;">' + escapeHtml(ann.created_at) + "</span>" +
+      '  <div class="d-flex gap-1">' +
+      '    <button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none" data-action="reply" style="font-size:0.74rem;">Reply</button>' +
+      '    <button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none ' +
+      (ann.is_resolved ? "text-secondary" : "text-success") +
+      '" data-action="resolve" style="font-size:0.74rem;">' +
+      (ann.is_resolved ? "Reopen" : "Resolve") + "</button>" +
+      (ann.can_delete
+        ? '<button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none text-danger" data-action="delete" style="font-size:0.74rem;">Delete</button>'
+        : "") +
+      "  </div>" +
+      "</div>" +
+      repliesHtml +
+      '<div class="annot-inline-form mt-2" style="display:none;"></div>';
+
+    card.addEventListener("click", function (ev) {
+      if (ev.target.closest("button") || ev.target.closest("textarea") || ev.target.closest("form")) return;
+      selectAnnotation(ann.id, { scrollPdf: true, scrollSidebar: false });
+    });
+
+    card.querySelectorAll("[data-action]").forEach(function (btn) {
+      btn.addEventListener("click", async function (ev) {
+        ev.stopPropagation();
+        const action = btn.dataset.action;
+        const detailUrl = config.annotationDetailBaseUrl + ann.id + "/";
+        if (action === "resolve") {
+          const data = await apiFetch(detailUrl, {
+            method: "PATCH",
+            body: JSON.stringify({ is_resolved: !ann.is_resolved }),
+          });
+          replaceAnnotation(data.annotation);
+        } else if (action === "delete") {
+          if (!window.confirm("Delete this highlight?")) return;
+          await apiFetch(detailUrl, { method: "DELETE" });
+          annotations = annotations.filter(function (a) {
+            return a.id !== ann.id;
+          });
+          renderAllPageAnnotations();
+          renderSidebar();
+        } else if (action === "reply") {
+          showReplyForm(card, ann);
+        }
+      });
+    });
+
+    return card;
+  }
+
   function renderSidebar() {
     if (sidebarTabCountEl) sidebarTabCountEl.textContent = String(annotations.length);
 
     if (!annotations.length) {
       sidebarListEl.innerHTML =
         '<p class="text-muted small text-center py-3 mb-0 border rounded bg-light">' +
-        "Select any text in the PDF to highlight and add a comment.</p>";
+        "Select any text in the document to highlight and add a comment.</p>";
       return;
     }
 
-    sidebarListEl.innerHTML = "";
-    annotations.forEach(function (ann) {
-      const card = document.createElement("div");
-      card.className =
-        "annot-card color-" +
-        ann.color +
-        (ann.id === activeAnnotationId ? " is-active" : "") +
-        (ann.is_resolved ? " is-resolved" : "") +
-        (ann.is_internal ? " is-internal" : "");
-      card.dataset.annotationId = String(ann.id);
-
-      const quote =
-        ann.selected_text && ann.selected_text.length > 160
-          ? ann.selected_text.slice(0, 157) + "..."
-          : ann.selected_text;
-
-      const repliesHtml =
-        ann.replies && ann.replies.length
-          ? '<div class="annot-reply-list">' +
-            ann.replies
-              .map(function (r) {
-                return (
-                  '<div class="annot-reply-item">' +
-                  '<div class="d-flex justify-content-between">' +
-                  '<strong style="font-size:0.73rem;">' + escapeHtml(r.author_label) + "</strong>" +
-                  '<span class="text-muted" style="font-size:0.68rem;">' + escapeHtml(r.created_at) + "</span>" +
-                  "</div>" +
-                  "<div>" + escapeHtml(r.body).replace(/\n/g, "<br>") + "</div>" +
-                  "</div>"
-                );
-              })
-              .join("") +
-            "</div>"
-          : "";
-
-      card.innerHTML =
-        '<div class="d-flex justify-content-between align-items-start gap-1 mb-1 flex-wrap">' +
-        '  <div class="d-flex flex-wrap align-items-center gap-1">' +
-        '    <span class="fw-semibold small">' +
-        (ann.annotation_type === "pin" ? '<span class="badge rounded-pill text-bg-dark me-1" style="font-size:0.65rem;">#' + (annotations.indexOf(ann) + 1) + "</span>" : "") +
-        escapeHtml(ann.author_label) +
-        "</span>" +
-        (ann.is_imported_from_previous_review
-          ? '<span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size:0.65rem;">Extracted from previous review</span>'
-          : "") +
-        "  </div>" +
-        '  <div class="d-flex gap-1">' +
-        '    <span class="badge text-bg-light border" style="font-size:0.68rem;">p. ' + ann.page_number + "</span>" +
-        (ann.is_internal ? '<span class="badge text-bg-warning" style="font-size:0.68rem;">Faculty</span>' : "") +
-        (ann.is_resolved ? '<span class="badge text-bg-success" style="font-size:0.68rem;">Resolved</span>' : "") +
-        "  </div>" +
-        "</div>" +
-        (quote ? '<div class="annot-quote">&ldquo;' + escapeHtml(quote) + "&rdquo;</div>" : "") +
-        (ann.body
-          ? '<div class="small mb-1">' + escapeHtml(ann.body).replace(/\n/g, "<br>") + "</div>"
-          : "") +
-        '<div class="d-flex justify-content-between align-items-center mt-1">' +
-        '  <span class="text-muted" style="font-size:0.7rem;">' + escapeHtml(ann.created_at) + "</span>" +
-        '  <div class="d-flex gap-1">' +
-        '    <button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none" data-action="reply" style="font-size:0.74rem;">Reply</button>' +
-        '    <button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none ' +
-        (ann.is_resolved ? "text-secondary" : "text-success") +
-        '" data-action="resolve" style="font-size:0.74rem;">' +
-        (ann.is_resolved ? "Reopen" : "Resolve") + "</button>" +
-        (ann.can_delete
-          ? '<button type="button" class="btn btn-link btn-sm p-0 px-1 text-decoration-none text-danger" data-action="delete" style="font-size:0.74rem;">Delete</button>'
-          : "") +
-        "  </div>" +
-        "</div>" +
-        repliesHtml +
-        '<div class="annot-inline-form mt-2" style="display:none;"></div>';
-
-      card.addEventListener("click", function (ev) {
-        if (ev.target.closest("button") || ev.target.closest("textarea") || ev.target.closest("form")) return;
-        selectAnnotation(ann.id, { scrollPdf: true, scrollSidebar: false });
-      });
-
-      card.querySelectorAll("[data-action]").forEach(function (btn) {
-        btn.addEventListener("click", async function (ev) {
-          ev.stopPropagation();
-          const action = btn.dataset.action;
-          const detailUrl = config.annotationDetailBaseUrl + ann.id + "/";
-          if (action === "resolve") {
-            const data = await apiFetch(detailUrl, {
-              method: "PATCH",
-              body: JSON.stringify({ is_resolved: !ann.is_resolved }),
-            });
-            replaceAnnotation(data.annotation);
-          } else if (action === "delete") {
-            if (!window.confirm("Delete this highlight?")) return;
-            await apiFetch(detailUrl, { method: "DELETE" });
-            annotations = annotations.filter(function (a) {
-              return a.id !== ann.id;
-            });
-            renderAllPageAnnotations();
-            renderSidebar();
-          } else if (action === "reply") {
-            showReplyForm(card, ann);
-          }
-        });
-      });
-
-      sidebarListEl.appendChild(card);
+    const highlighted = annotations.filter(function (a) {
+      return a.annotation_type !== "pin";
     });
+    const pinned = annotations.filter(function (a) {
+      return a.annotation_type === "pin";
+    });
+
+    sidebarListEl.innerHTML = "";
+
+    if (highlighted.length) {
+      const hHeading = document.createElement("div");
+      hHeading.className = "text-muted fw-semibold";
+      hHeading.style.fontSize = "0.72rem";
+      hHeading.textContent = "Highlighted (" + highlighted.length + ")";
+      sidebarListEl.appendChild(hHeading);
+      highlighted.forEach(function (ann) {
+        sidebarListEl.appendChild(buildAnnotationCard(ann));
+      });
+    }
+
+    if (pinned.length) {
+      const pHeading = document.createElement("div");
+      pHeading.className = "text-muted fw-semibold" + (highlighted.length ? " mt-2 pt-1 border-top" : "");
+      pHeading.style.fontSize = "0.72rem";
+      pHeading.textContent = "Pinned (" + pinned.length + ")";
+      sidebarListEl.appendChild(pHeading);
+      pinned.forEach(function (ann) {
+        sidebarListEl.appendChild(buildAnnotationCard(ann));
+      });
+    }
   }
 
   function replyDraftKey(annId) {

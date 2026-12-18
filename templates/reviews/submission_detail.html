@@ -275,65 +275,70 @@
       </ul>
 
       <div class="tab-content">
-        <!-- Tab 1: PDF Highlights + General Comments -->
+        <!-- Tab 1: General Comments, then Highlighted & Pinned Comments -->
         <div class="tab-pane fade show active" id="tab-comments">
-          {% if active_version %}
           <div class="mb-3">
-            <div class="fw-semibold small text-uppercase text-muted mb-2">Document Highlights (v{{ active_version.version_number }})</div>
-            <div id="pdfAnnotationsList" class="d-flex flex-column gap-2" style="max-height: 360px; overflow-y: auto;"></div>
-          </div>
-          <hr class="my-3">
-          {% endif %}
-
-          <details class="mb-2" id="generalNoteDetails">
-            <summary class="small fw-semibold text-muted" style="cursor: pointer;">
-              + Add General Note ({{ comments_display|length }})
-            </summary>
-            <form method="post" action="{% url 'reviews:add_comment' submission.pk %}" id="generalNoteForm" class="mt-2 p-2 bg-light rounded border">
-              {% csrf_token %}
-              {% if active_version %}
-                <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
-              {% endif %}
-              <div class="mb-2">
-                {{ comment_form.page_ref }}
-              </div>
-              <div class="mb-2">
-                {{ comment_form.body }}
-              </div>
-              <div class="d-flex justify-content-between align-items-center">
-                {% if user.is_teacher or user.is_coordinator %}
-                  <div class="form-check small m-0">
-                    {{ comment_form.is_internal }}
-                    <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">
-                      Faculty-only note
-                    </label>
-                  </div>
-                {% else %}
-                  <span></span>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <div class="fw-semibold small text-uppercase text-muted">General Comments ({{ comments_display|length }})</div>
+            </div>
+            <details class="mb-2" id="generalNoteDetails">
+              <summary class="small fw-semibold text-muted" style="cursor: pointer;">
+                + Add General Comment
+              </summary>
+              <form method="post" action="{% url 'reviews:add_comment' submission.pk %}" id="generalNoteForm" class="mt-2 p-2 bg-light rounded border">
+                {% csrf_token %}
+                {% if active_version %}
+                  <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
                 {% endif %}
-                <button type="submit" class="btn btn-primary btn-sm px-3">Post</button>
-              </div>
-            </form>
-          </details>
-
-          {% if comments_display %}
-          <div class="d-flex flex-column gap-2" style="max-height: 240px; overflow-y: auto;">
-            {% for item in comments_display %}
-              {% with c=item.comment %}
-              <div class="p-2 rounded border {% if c.is_internal %}bg-warning-subtle border-warning{% else %}bg-white{% endif %}">
-                <div class="d-flex justify-content-between align-items-center mb-1">
-                  <span class="fw-semibold small">{{ item.author_label }}</span>
-                  <div class="d-flex gap-1">
-                    {% if c.version %}<span class="badge text-bg-light border">v{{ c.version.version_number }}</span>{% endif %}
-                    {% if c.page_ref %}<span class="badge text-bg-info">{{ c.page_ref }}</span>{% endif %}
-                    {% if c.is_internal %}<span class="badge text-bg-warning">Faculty Only</span>{% endif %}
-                  </div>
+                <div class="mb-2">
+                  {{ comment_form.page_ref }}
                 </div>
-                <p class="small mb-1">{{ c.body|linebreaksbr }}</p>
-                <div class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</div>
-              </div>
-              {% endwith %}
-            {% endfor %}
+                <div class="mb-2">
+                  {{ comment_form.body }}
+                </div>
+                <div class="d-flex justify-content-between align-items-center">
+                  {% if user.is_teacher or user.is_coordinator %}
+                    <div class="form-check small m-0">
+                      {{ comment_form.is_internal }}
+                      <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">
+                        Faculty-only note
+                      </label>
+                    </div>
+                  {% else %}
+                    <span></span>
+                  {% endif %}
+                  <button type="submit" class="btn btn-primary btn-sm px-3">Post</button>
+                </div>
+              </form>
+            </details>
+
+            {% if comments_display %}
+            <div class="d-flex flex-column gap-2" style="max-height: 240px; overflow-y: auto;">
+              {% for item in comments_display %}
+                {% with c=item.comment %}
+                <div class="p-2 rounded border {% if c.is_internal %}bg-warning-subtle border-warning{% else %}bg-white{% endif %}">
+                  <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="fw-semibold small">{{ item.author_label }}</span>
+                    <div class="d-flex gap-1">
+                      {% if c.version %}<span class="badge text-bg-light border">v{{ c.version.version_number }}</span>{% endif %}
+                      {% if c.page_ref %}<span class="badge text-bg-info">{{ c.page_ref }}</span>{% endif %}
+                      {% if c.is_internal %}<span class="badge text-bg-warning">Faculty Only</span>{% endif %}
+                    </div>
+                  </div>
+                  <p class="small mb-1">{{ c.body|linebreaksbr }}</p>
+                  <div class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</div>
+                </div>
+                {% endwith %}
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+
+          {% if active_version %}
+          <hr class="my-3">
+          <div>
+            <div class="fw-semibold small text-uppercase text-muted mb-2">Highlighted &amp; Pinned Comments (v{{ active_version.version_number }})</div>
+            <div id="pdfAnnotationsList" class="d-flex flex-column gap-2" style="max-height: 400px; overflow-y: auto;"></div>
           </div>
           {% endif %}
         </div>
@@ -489,7 +494,7 @@
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 {% endif %}
 {% if active_version.has_pdf_preview or docx_html %}
-<script src="{% static 'reviews/pdf_annotator.js' %}?v=2"></script>
+<script src="{% static 'reviews/pdf_annotator.js' %}?v=3"></script>
 {% endif %}
 <script>
   // Auto-save unsent General Note draft across page navigation
