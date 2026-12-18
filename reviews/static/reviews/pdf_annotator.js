@@ -190,11 +190,15 @@
 
     if (typeof window.pdfjsLib === "undefined") {
       showFallback();
+      await loadAnnotations();
       return;
     }
 
     window.pdfjsLib.GlobalWorkerOptions.workerSrc =
       "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+
+    // Fetch and show all highlighted & pinned comments immediately without waiting for every PDF page to render
+    const annotationsReady = loadAnnotations();
 
     try {
       pdfDoc = await window.pdfjsLib.getDocument({ url: config.pdfUrl, withCredentials: true }).promise;
@@ -209,12 +213,12 @@
       zoomLabelEl.textContent = Math.round(currentScale * 100) + "%";
 
       loadingStateEl.style.display = "none";
-      await renderAllPages();
-      await loadAnnotations();
+      await Promise.all([annotationsReady, renderAllPages()]);
+      renderAllPageAnnotations();
     } catch (err) {
       console.error("PDF load error:", err);
       showFallback();
-      await loadAnnotations();
+      await annotationsReady;
     }
   }
 
