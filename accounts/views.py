@@ -73,7 +73,13 @@ def login_view(request):
                 ):
                     return redirect(next_url)
                 return redirect("reviews:dashboard")
-            messages.error(request, "Invalid Enrollment ID / Email or password.")
+            if candidate is None:
+                messages.error(
+                    request,
+                    "No account found for that email or Enrollment ID. First time here? Click 'Create a Student Account' below to register.",
+                )
+            else:
+                messages.error(request, "Invalid Enrollment ID / Email or password.")
 
     return render(
         request,

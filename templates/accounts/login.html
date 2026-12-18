@@ -70,9 +70,14 @@
         </div>
       </div>
 
-      <div class="text-center mt-3 pt-3 border-top small text-muted">
-        New scholar?
-        <a href="{% url 'accounts:register' %}" class="fw-semibold text-decoration-none">Create a Student Account</a>
+      <div class="mt-4 p-3 rounded-3 text-center" style="background: #fdf8f0; border: 1px solid #e6cfa3;">
+        <div class="fw-semibold small text-dark mb-1">First time here?</div>
+        <div class="text-muted mb-2" style="font-size: 0.78rem;">
+          New students must register before signing in.
+        </div>
+        <a href="{% url 'accounts:register' %}" class="btn btn-outline-primary btn-sm w-100 fw-semibold py-2">
+          Create a Student Account &rarr;
+        </a>
       </div>
     </div>
   </div>
