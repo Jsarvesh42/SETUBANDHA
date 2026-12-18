@@ -4,7 +4,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/web/pdf_viewer.min.css">
-<link rel="stylesheet" href="{% static 'reviews/pdf_annotator.css' %}">
+<link rel="stylesheet" href="{% static 'reviews/pdf_annotator.css' %}?v=2">
 {% endblock %}
 
 {% block content %}
@@ -185,7 +185,7 @@
                 <div class="spinner-border spinner-border-sm text-secondary mb-2" role="status"></div>
                 <div class="small">Loading document&hellip;</div>
               </div>
-              <div id="pdfPagesContainer" class="d-flex flex-column align-items-center gap-3"></div>
+              <div id="pdfPagesContainer" class="pdf-pages-stack"></div>
               <div id="pdfFallbackWrap" class="w-100" style="display:none;">
                 <iframe class="pdf-frame"
                         src="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}">
@@ -219,7 +219,7 @@
               </div>
             </div>
             <div class="pdf-scroll-viewport" id="pdfScrollViewport">
-              <div id="pdfPagesContainer" class="d-flex flex-column align-items-center">
+              <div id="pdfPagesContainer" class="pdf-pages-stack">
                 <div class="pdf-page-wrap doc-html-sheet" data-page-number="1">
                   <div class="pdf-annotation-layer"></div>
                   <div class="doc-html-body">{{ docx_html|safe }}</div>
@@ -489,7 +489,7 @@
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 {% endif %}
 {% if active_version.has_pdf_preview or docx_html %}
-<script src="{% static 'reviews/pdf_annotator.js' %}"></script>
+<script src="{% static 'reviews/pdf_annotator.js' %}?v=2"></script>
 {% endif %}
 <script>
   // Auto-save unsent General Note draft across page navigation

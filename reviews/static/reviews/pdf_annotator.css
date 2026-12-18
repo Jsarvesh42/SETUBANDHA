@@ -42,17 +42,22 @@
   overflow: auto;
   -webkit-overflow-scrolling: touch;
   padding: 1rem 0.75rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1rem;
+  display: block;
   background: #e5e7eb;
   user-select: none;
   -webkit-user-select: none;
 }
 
+.pdf-pages-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
 .pdf-page-wrap {
   position: relative;
+  margin-inline: auto;
   background: #ffffff;
   box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14);
   border-radius: 3px;
@@ -170,13 +175,15 @@
 .pdf-pin-marker.color-purple { background: #a855f7; color: #fff; }
 .pdf-pin-marker.is-resolved  { opacity: 0.5; }
 
-/* Fixed-width paper sheet for .docx HTML fallback (keeps highlight coords locked) */
+/* Responsive paper sheet for .docx HTML preview (fits viewport cleanly without clipping/skew) */
 .doc-html-sheet {
-  width: 720px;
-  max-width: 720px;
+  width: 100%;
+  max-width: 760px;
   min-height: 620px;
-  padding: 2.25rem 2.5rem;
+  box-sizing: border-box;
+  padding: 1.75rem 2rem;
   background: #ffffff;
+  overflow: visible;
 }
 
 .doc-html-body {
@@ -185,7 +192,8 @@
   font-size: 0.96rem;
   line-height: 1.68;
   color: #1f2937;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -200,8 +208,15 @@
   margin-bottom: 0.5rem;
 }
 
+.doc-html-body p {
+  margin-bottom: 0.8rem;
+}
+
 .doc-html-body table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 0.9rem 0;
   font-size: 0.88rem;
@@ -350,6 +365,10 @@
     height: 58vh;
     min-height: 340px;
     padding: 0.5rem 0.35rem;
+  }
+  .doc-html-sheet {
+    padding: 1.1rem 1rem;
+    min-height: 360px;
   }
   .pdf-toolbar {
     padding: 0.4rem 0.5rem;
