@@ -280,6 +280,10 @@ DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Setubandha Journal <n
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
 EMAIL_WEBHOOK_URL = os.environ.get("EMAIL_WEBHOOK_URL", "").strip()
 EMAIL_WEBHOOK_SECRET = os.environ.get("EMAIL_WEBHOOK_SECRET", "").strip()
+# Google Drive Archive Webhook (reuses the same Google Apps Script URL/Secret by default)
+DRIVE_WEBHOOK_URL = os.environ.get("DRIVE_WEBHOOK_URL", "").strip() or EMAIL_WEBHOOK_URL
+DRIVE_WEBHOOK_SECRET = os.environ.get("DRIVE_WEBHOOK_SECRET", "").strip() or EMAIL_WEBHOOK_SECRET
+DRIVE_ARCHIVE_ROOT_FOLDER = os.environ.get("DRIVE_ARCHIVE_ROOT_FOLDER", "Setubandha Approved Papers").strip()
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
 
 if EMAIL_WEBHOOK_URL and not _IS_TESTING:

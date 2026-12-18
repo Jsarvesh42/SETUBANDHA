@@ -35,6 +35,12 @@
     {% if user.is_coordinator %}
       <a href="{% url 'reviews:assign_reviewers' submission.pk %}" class="btn btn-outline-dark btn-sm">Assign Reviewers / Status</a>
     {% endif %}
+    {% if can_archive_to_drive %}
+      <form method="post" action="{% url 'reviews:archive_submission_drive' submission.pk %}" class="m-0">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline-success btn-sm">Move to Google Drive</button>
+      </form>
+    {% endif %}
     {% if can_upload_revision %}
       <a href="{% url 'reviews:upload_revision' submission.pk %}" class="btn btn-primary btn-sm">+ Upload Revision (v+)</a>
     {% endif %}
@@ -74,7 +80,19 @@
           {% endfor %}
         </div>
         {% if active_version %}
-          <div class="d-flex flex-wrap gap-2">
+          <div class="d-flex flex-wrap align-items-center gap-2">
+            {% if active_version.is_archived_to_drive %}
+              {% if user.is_coordinator and active_version.drive_file_url %}
+                <a href="{{ active_version.drive_file_url }}" target="_blank" rel="noopener noreferrer"
+                   class="badge text-bg-success-subtle text-success border border-success-subtle text-decoration-none py-1 px-2">
+                  Archived in Drive &#8599;
+                </a>
+              {% else %}
+                <span class="badge text-bg-success-subtle text-success border border-success-subtle py-1 px-2">
+                  Archived in Drive
+                </span>
+              {% endif %}
+            {% endif %}
             {% if active_version.google_docs_url %}
               <a href="{{ active_version.google_docs_url }}" target="_blank" rel="noopener noreferrer"
                  class="btn btn-sm btn-outline-success">

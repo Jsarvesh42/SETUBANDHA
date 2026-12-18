@@ -75,11 +75,12 @@ def export_annotated_pdf(version, annotations_data):
     Return bytes of a PDF with genuine ISO 32000 Highlight and Sticky Note (Text)
     annotations readable natively in Adobe Acrobat, Chrome, Edge, and Preview.
     """
-    source_field = version.pdf_file if version.is_pdf else version.preview_pdf
-    if not source_field or not source_field.name:
+    from .drive_archive import open_version_file
+
+    if not version.has_pdf_preview:
         raise ValueError("No PDF file or PDF preview available for this version.")
 
-    with source_field.open("rb") as f:
+    with open_version_file(version, preview=not version.is_pdf) as f:
         reader = PdfReader(f)
         writer = PdfWriter()
         writer.append(reader)
@@ -305,11 +306,10 @@ def _initials_for(name):
     return "".join(parts[:3]) or "R"
 
 
-def _build_minimal_docx_from_pdf(source_field):
+def _build_minimal_docx_from_pdf(pdf_bytes):
     """Build a clean minimal .docx from extracted PDF text so PDF uploads can also export to Word/Google Docs with native comments."""
-    with source_field.open("rb") as f:
-        reader = PdfReader(f)
-        pages_text = [(idx + 1, (page.extract_text() or "")) for idx, page in enumerate(reader.pages)]
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    pages_text = [(idx + 1, (page.extract_text() or "")) for idx, page in enumerate(reader.pages)]
 
     doc_root = ET.Element(_w("document"))
     body = ET.SubElement(doc_root, _w("body"))
@@ -374,26 +374,31 @@ def export_annotated_docx(version, annotations_data):
     comments (word/comments.xml) and highlights. Works directly on .docx uploads
     and extracts text cleanly into .docx for .pdf / .doc uploads with a PDF preview.
     """
+    from .drive_archive import open_version_file
+
     if not version.is_docx and not version.has_pdf_preview:
         raise ValueError("DOCX comment export is not available for this file.")
 
     # Estimate total pages from PDF when available for accurate proportional fallback
     total_pages = 1
-    pdf_source = version.pdf_file if version.is_pdf else version.preview_pdf
-    if pdf_source and pdf_source.name:
+    pdf_bytes = None
+    if version.has_pdf_preview:
         try:
-            with pdf_source.open("rb") as pf:
-                total_pages = max(1, len(PdfReader(pf).pages))
+            with open_version_file(version, preview=not version.is_pdf) as pf:
+                pdf_bytes = pf.read()
+            total_pages = max(1, len(PdfReader(io.BytesIO(pdf_bytes)).pages))
         except Exception:
             total_pages = 1
     if annotations_data:
         total_pages = max(total_pages, max(int(a.get("page_number", 1)) for a in annotations_data))
 
     if version.is_docx:
-        with version.pdf_file.open("rb") as f:
+        with open_version_file(version, preview=False) as f:
             raw_bytes = f.read()
     else:
-        raw_bytes = _build_minimal_docx_from_pdf(pdf_source)
+        if pdf_bytes is None:
+            raise ValueError("No PDF file or preview available for DOCX export.")
+        raw_bytes = _build_minimal_docx_from_pdf(pdf_bytes)
 
     in_zip = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
     file_map = {name: in_zip.read(name) for name in in_zip.namelist()}

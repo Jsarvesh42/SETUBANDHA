@@ -12,6 +12,7 @@ urlpatterns = [
     path("submissions/<int:pk>/revise/", views.upload_revision_view, name="upload_revision"),
     path("submissions/<int:pk>/review/", views.submit_review_view, name="submit_review"),
     path("submissions/<int:pk>/assign/", views.assign_reviewers_view, name="assign_reviewers"),
+    path("submissions/<int:pk>/archive-drive/", views.archive_submission_drive_view, name="archive_submission_drive"),
     path(
         "submissions/<int:pk>/version/<int:version_id>/pdf/",
         views.download_version_pdf_view,

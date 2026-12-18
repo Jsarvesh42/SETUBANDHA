@@ -140,13 +140,27 @@ class SubmissionVersion(models.Model):
 
     submission = models.ForeignKey(Submission, on_delete=models.CASCADE, related_name="versions")
     version_number = models.PositiveIntegerField()
-    pdf_file = models.FileField(upload_to=submission_upload_path, validators=[validate_pdf_file])
+    pdf_file = models.FileField(
+        upload_to=submission_upload_path,
+        validators=[validate_pdf_file],
+        blank=True,
+        null=True,
+    )
+    original_filename = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Preserved filename/extension after the file is archived to Google Drive.",
+    )
     preview_pdf = models.FileField(
         upload_to=submission_preview_upload_path,
         blank=True,
         null=True,
         help_text="Auto-generated PDF preview when the uploaded manuscript is .doc or .docx.",
     )
+    drive_file_id = models.CharField(max_length=128, blank=True)
+    drive_file_url = models.URLField(blank=True)
+    drive_preview_file_id = models.CharField(max_length=128, blank=True)
+    archived_to_drive_at = models.DateTimeField(null=True, blank=True)
     google_docs_url = models.URLField(
         blank=True,
         help_text="Optional Google Docs link (e.g., https://docs.google.com/document/d/...)",
@@ -172,7 +186,8 @@ class SubmissionVersion(models.Model):
 
     @property
     def file_ext(self):
-        return os.path.splitext(self.pdf_file.name or "")[1].lower() or ".pdf"
+        name = (self.pdf_file.name if self.pdf_file else "") or self.original_filename or ""
+        return os.path.splitext(name)[1].lower() or ".pdf"
 
     @property
     def file_format_label(self):
@@ -192,7 +207,15 @@ class SubmissionVersion(models.Model):
 
     @property
     def has_pdf_preview(self):
-        return self.is_pdf or bool(self.preview_pdf and self.preview_pdf.name)
+        return (
+            self.is_pdf
+            or bool(self.preview_pdf and self.preview_pdf.name)
+            or bool(self.drive_preview_file_id)
+        )
+
+    @property
+    def is_archived_to_drive(self):
+        return bool(self.drive_file_id)
 
 
 class ReviewFeedback(models.Model):

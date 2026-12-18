@@ -15,6 +15,11 @@ from django.views.decorators.http import require_http_methods
 from accounts.utils import get_teacher_invite_token
 
 from .converters import generate_pdf_preview, render_docx_to_safe_html
+from .drive_archive import (
+    archive_submission_to_drive,
+    is_drive_archive_configured,
+    open_version_file,
+)
 from .exporters import export_annotated_docx, export_annotated_pdf
 from .forms import (
     AssignReviewersForm,
@@ -462,6 +467,12 @@ def submission_detail_view(request, pk):
             "reviewed_latest_count": len(reviewed_latest_ids),
             "approved_by_reviewers_count": approved_by_reviewers_count,
             "needs_rev_by_reviewers_count": needs_rev_by_reviewers_count,
+            "can_archive_to_drive": (
+                request.user.is_coordinator
+                and submission.status == Submission.Status.APPROVED
+                and is_drive_archive_configured()
+                and any(bool(v.pdf_file and v.pdf_file.name) for v in versions)
+            ),
         },
     )
 
@@ -629,6 +640,7 @@ def submit_review_view(request, pk):
                 PortalNotification.objects.filter(
                     submission=submission, is_read=False
                 ).exclude(recipient=submission.student).update(is_read=True)
+                archive_submission_to_drive(submission, actor=request.user)
             else:
                 PortalNotification.objects.filter(
                     recipient=request.user, submission=submission, is_read=False
@@ -751,6 +763,7 @@ def assign_reviewers_view(request, pk):
             PortalNotification.objects.filter(
                 submission=submission, is_read=False
             ).exclude(recipient=submission.student).update(is_read=True)
+            archive_submission_to_drive(submission, actor=request.user)
         else:
             PortalNotification.objects.filter(
                 recipient=request.user, submission=submission, is_read=False
@@ -776,19 +789,43 @@ def download_version_pdf_view(request, pk, version_id):
         ".doc": "application/msword",
     }
 
-    if not want_download and not version.is_pdf and version.preview_pdf and version.preview_pdf.name:
-        response = FileResponse(version.preview_pdf.open("rb"), content_type="application/pdf")
+    if not want_download and not version.is_pdf and version.has_pdf_preview:
+        response = FileResponse(open_version_file(version, preview=True), content_type="application/pdf")
         filename = f"sub_{submission.id}_v{version.version_number}_preview.pdf"
         response["Content-Disposition"] = f'inline; filename="{filename}"'
         return response
 
     ext = version.file_ext
     content_type = mime_by_ext.get(ext, "application/octet-stream")
-    response = FileResponse(version.pdf_file.open("rb"), content_type=content_type)
+    response = FileResponse(open_version_file(version, preview=False), content_type=content_type)
     filename = f"sub_{submission.id}_v{version.version_number}{ext}"
     disposition = "attachment" if (want_download or ext != ".pdf") else "inline"
     response["Content-Disposition"] = f'{disposition}; filename="{filename}"'
     return response
+
+
+@login_required
+@require_http_methods(["POST"])
+def archive_submission_drive_view(request, pk):
+    if not request.user.is_coordinator:
+        raise PermissionDenied("Coordinator access required.")
+    submission = get_object_or_404(Submission, pk=pk)
+    if submission.status != Submission.Status.APPROVED:
+        messages.warning(request, "Only approved submissions can be archived to Google Drive.")
+        return redirect("reviews:submission_detail", pk=submission.pk)
+
+    archived, total = archive_submission_to_drive(submission, actor=request.user)
+    if archived > 0:
+        messages.success(
+            request,
+            f"Archived {archived}/{total} version file(s) to Google Drive and freed Neon storage.",
+        )
+    else:
+        messages.error(
+            request,
+            "Could not archive to Google Drive. Ensure the updated Google Apps Script with Drive permissions is deployed.",
+        )
+    return redirect("reviews:submission_detail", pk=submission.pk)
 
 
 @login_required

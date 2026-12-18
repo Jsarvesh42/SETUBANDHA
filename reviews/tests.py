@@ -1143,3 +1143,102 @@ class ReviewWorkflowTests(TestCase):
             )
             self.client.force_login(self.student)
             self.assertContains(self.client.get(reverse("reviews:dashboard")), "Congratulations! Submission Approved")
+
+    def test_approved_paper_auto_archives_to_google_drive_and_streams_back(self):
+        import base64
+        import os
+        from unittest.mock import patch
+        from pypdf import PdfWriter
+
+        # Build a valid 1-page PDF so both inline download and annotated PDF/DOCX exports work
+        w = PdfWriter()
+        w.add_blank_page(width=612, height=792)
+        buf = io.BytesIO()
+        w.write(buf)
+        real_pdf_bytes = buf.getvalue()
+
+        drive_store = {}
+        upload_calls = []
+
+        def fake_drive_post(payload, timeout=90):
+            action = payload.get("action")
+            if action == "upload_to_drive":
+                fid = f"drive_file_{len(drive_store) + 1}"
+                drive_store[fid] = base64.b64decode(payload["content_base64"])
+                upload_calls.append(payload)
+                return {"ok": True, "file_id": fid, "url": f"https://drive.google.com/file/d/{fid}/view"}
+            if action == "download_from_drive":
+                fid = payload["file_id"]
+                return {"ok": True, "content_base64": base64.b64encode(drive_store[fid]).decode("ascii")}
+            raise AssertionError(f"Unexpected action: {action}")
+
+        with override_settings(
+            MEDIA_ROOT=self.media_dir,
+            DRIVE_WEBHOOK_URL="https://script.google.com/macros/s/test-drive/exec",
+            DRIVE_WEBHOOK_SECRET="SETUBANDHA",
+        ):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "submission_type": Submission.SubmissionType.RESEARCH_PAPER,
+                    "title": "Vedanta Archive Test",
+                    "pdf_file": SimpleUploadedFile("vedanta.pdf", real_pdf_bytes, content_type="application/pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            ver = sub.latest_version
+            orig_local_path = ver.pdf_file.path
+            self.assertTrue(os.path.isfile(orig_local_path))
+
+            # 1. If Drive fails during approval -> approval succeeds & original file is NOT deleted
+            self.client.force_login(self.coordinator)
+            with patch("reviews.drive_archive._post_drive_webhook", side_effect=RuntimeError("Drive temporarily down")):
+                self.client.post(
+                    reverse("reviews:submit_review", args=[sub.pk]),
+                    {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+                )
+            sub.refresh_from_db()
+            ver.refresh_from_db()
+            self.assertEqual(sub.status, Submission.Status.APPROVED)
+            self.assertEqual(ver.drive_file_id, "")
+            self.assertTrue(os.path.isfile(orig_local_path))
+
+            # Detail page offers Admin the manual retry button
+            detail_before = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertContains(detail_before, "Move to Google Drive")
+
+            # 2. Now Drive succeeds -> file moves to Google Drive and local/Neon file is reclaimed
+            with patch("reviews.drive_archive._post_drive_webhook", side_effect=fake_drive_post):
+                retry_resp = self.client.post(reverse("reviews:archive_submission_drive", args=[sub.pk]))
+                self.assertEqual(retry_resp.status_code, 302)
+
+            ver.refresh_from_db()
+            self.assertEqual(ver.drive_file_id, "drive_file_1")
+            self.assertEqual(ver.drive_file_url, "https://drive.google.com/file/d/drive_file_1/view")
+            self.assertFalse(bool(ver.pdf_file and ver.pdf_file.name))
+            self.assertFalse(os.path.isfile(orig_local_path))
+            self.assertEqual(upload_calls[0]["folder_path"][0], "Setubandha Approved Papers")
+            self.assertEqual(upload_calls[0]["folder_path"][1], "Research Papers")
+
+            # 3. Portal detail badge, PDF download, and annotated PDF/DOCX exports still work via Drive!
+            with patch("reviews.drive_archive._post_drive_webhook", side_effect=fake_drive_post):
+                detail_after = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+                self.assertContains(detail_after, "Archived in Drive")
+                self.assertNotContains(detail_after, "Move to Google Drive")
+
+                dl = self.client.get(reverse("reviews:download_version_pdf", args=[sub.pk, ver.id]))
+                self.assertEqual(dl.status_code, 200)
+                self.assertEqual(b"".join(dl.streaming_content), real_pdf_bytes)
+
+                exp_pdf = self.client.get(
+                    reverse("reviews:export_annotated_version", args=[sub.pk, ver.id]) + "?format=pdf"
+                )
+                self.assertEqual(exp_pdf.status_code, 200)
+                self.assertTrue(exp_pdf.content.startswith(b"%PDF-"))
+
+                exp_docx = self.client.get(
+                    reverse("reviews:export_annotated_version", args=[sub.pk, ver.id]) + "?format=docx"
+                )
+                self.assertEqual(exp_docx.status_code, 200)
+                self.assertIn("wordprocessingml.document", exp_docx["Content-Type"])

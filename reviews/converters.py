@@ -156,8 +156,9 @@ def render_docx_to_safe_html(version):
         return ""
     try:
         import mammoth
+        from .drive_archive import open_version_file
 
-        with version.pdf_file.open("rb") as f:
+        with open_version_file(version, preview=False) as f:
             result = mammoth.convert_to_html(f)
         html = result.value or ""
         html = _SCRIPT_TAG_RE.sub("", html)
