@@ -53,6 +53,16 @@
     {% if can_upload_revision %}
       <a href="{% url 'reviews:upload_revision' submission.pk %}" class="btn btn-primary btn-sm">+ Upload Revision (v+)</a>
     {% endif %}
+    {% if can_delete_submission %}
+      <form method="post"
+            action="{% url 'reviews:delete_submission' submission.pk %}"
+            class="m-0"
+            data-confirm-title="Delete Submission"
+            data-confirm="Permanently delete '{{ submission.title }}', all uploaded versions, and all comments from the portal and admin dashboard? This action cannot be undone.">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline-danger btn-sm">Delete Submission</button>
+      </form>
+    {% endif %}
   </div>
 </div>
 

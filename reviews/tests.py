@@ -1464,3 +1464,58 @@ class ReviewWorkflowTests(TestCase):
             self.client.force_login(coauthor2)
             self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
             self.assertEqual(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])).status_code, 403)
+
+    def test_student_can_delete_submission_and_removes_from_all_dashboards_and_storage(self):
+        import os
+
+        other_student = User.objects.create_user(
+            email="other_del@sanskrit.ac.in",
+            full_name="Other Del Student",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "Removable Draft Paper", "pdf_file": self._pdf("removable.pdf")},
+            )
+            sub = Submission.objects.get()
+            sub.assigned_teachers.set([self.teacher])
+            ver = sub.latest_version
+            file_path = ver.pdf_file.path
+            self.assertTrue(os.path.isfile(file_path))
+
+            # Admin dashboard initially shows the paper and its unread alert
+            self.client.force_login(self.coordinator)
+            coord_before = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(coord_before, "Removable Draft Paper")
+            # Admin detail page does NOT show the student-only Delete Submission button
+            self.assertNotContains(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])), "Delete Submission")
+
+            # Other users cannot delete it
+            for forbidden_user in (other_student, self.teacher, self.coordinator):
+                self.client.force_login(forbidden_user)
+                self.assertEqual(
+                    self.client.post(reverse("reviews:delete_submission", args=[sub.pk])).status_code,
+                    403,
+                )
+
+            # Submitting student sees the button and deletes the submission
+            self.client.force_login(self.student)
+            detail_stu = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertContains(detail_stu, "Delete Submission")
+            del_resp = self.client.post(reverse("reviews:delete_submission", args=[sub.pk]))
+            self.assertRedirects(del_resp, reverse("reviews:dashboard"))
+
+            # Completely removed from DB, storage, Student dashboard, Teacher dashboard, and Admin dashboard
+            self.assertEqual(Submission.objects.count(), 0)
+            self.assertEqual(PortalNotification.objects.count(), 0)
+            self.assertFalse(os.path.isfile(file_path))
+
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Removable Draft Paper")
+            self.client.force_login(self.coordinator)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Removable Draft Paper")
+            self.client.force_login(self.teacher)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Removable Draft Paper")

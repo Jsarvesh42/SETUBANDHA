@@ -510,6 +510,7 @@ def submission_detail_view(request, pk):
             "can_review": can_review,
             "is_finalized": is_finalized,
             "can_upload_revision": can_upload_revision,
+            "can_delete_submission": (request.user.id == submission.student_id),
             "can_manage_coauthors": can_manage_coauthors,
             "co_authors": co_authors,
             "add_coauthor_form": AddCoAuthorForm(submission=submission),
@@ -893,6 +894,33 @@ def remove_coauthor_view(request, pk, user_id):
         )
         messages.success(request, f"Removed {coauthor.full_name} from co-authors.")
     return redirect("reviews:submission_detail", pk=submission.pk)
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_submission_view(request, pk):
+    submission = get_object_or_404(Submission, pk=pk)
+    if request.user.id != submission.student_id:
+        raise PermissionDenied("Only the submitting scholar can delete this submission.")
+
+    title = submission.title
+    # Delete stored manuscript and preview files from Neon Object Storage / local disk first
+    for ver in submission.versions.all():
+        if ver.pdf_file and ver.pdf_file.name:
+            try:
+                ver.pdf_file.delete(save=False)
+            except Exception:
+                pass
+        if ver.preview_pdf and ver.preview_pdf.name:
+            try:
+                ver.preview_pdf.delete(save=False)
+            except Exception:
+                pass
+
+    # Cascades to versions, reviews, annotations, replies, comments, activity logs, and dashboard alerts
+    submission.delete()
+    messages.success(request, f"Deleted '{title}' permanently from the portal.")
+    return redirect("reviews:dashboard")
 
 
 @login_required
