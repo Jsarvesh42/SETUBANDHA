@@ -1384,6 +1384,15 @@ class ReviewWorkflowTests(TestCase):
         with override_settings(MEDIA_ROOT=self.media_dir):
             self.client.force_login(self.student)
 
+            # 0. Student name search API returns matching registered students only (no teachers/self/emails)
+            search_resp = self.client.get(reverse("reviews:search_students_api") + "?q=Ananya")
+            self.assertEqual(search_resp.status_code, 200)
+            results = search_resp.json()["students"]
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["id"], coauthor1.id)
+            self.assertEqual(results[0]["full_name"], "Ananya Coauthor")
+            self.assertNotIn("email", results[0])
+
             # 1. Unregistered email rejected before submitting
             bad_resp = self.client.post(
                 reverse("reviews:submission_create"),
@@ -1397,13 +1406,13 @@ class ReviewWorkflowTests(TestCase):
             self.assertContains(bad_resp, "must register an account first")
             self.assertEqual(Submission.objects.count(), 0)
 
-            # 2. Submit WITH registered coauthor1 (by email)
+            # 2. Submit WITH registered coauthor1 selected via search bar (co_author_ids)
             mail.outbox.clear()
             ok_resp = self.client.post(
                 reverse("reviews:submission_create"),
                 {
                     "title": "Joint Nyaya Paper",
-                    "co_author_identifiers": coauthor1.email,
+                    "co_author_ids": str(coauthor1.id),
                     "pdf_file": self._pdf("joint.pdf"),
                 },
             )
@@ -1433,11 +1442,18 @@ class ReviewWorkflowTests(TestCase):
             self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
             self.assertEqual(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])).status_code, 403)
 
-            # 3. Primary student adds coauthor2 AFTER submission (by Enrollment ID)
+            # 3. Primary student adds coauthor2 AFTER submission via modal student-name search (student_id)
             self.client.force_login(self.student)
+            excl_resp = self.client.get(
+                reverse("reviews:search_students_api") + f"?exclude_submission={sub.pk}&q=Coauthor"
+            )
+            excl_ids = [s["id"] for s in excl_resp.json()["students"]]
+            self.assertNotIn(coauthor1.id, excl_ids)
+            self.assertIn(coauthor2.id, excl_ids)
+
             add_resp = self.client.post(
                 reverse("reviews:add_coauthor", args=[sub.pk]),
-                {"identifier": coauthor2.enrollment_id},
+                {"student_id": str(coauthor2.id)},
             )
             self.assertRedirects(add_resp, reverse("reviews:submission_detail", args=[sub.pk]))
             self.assertTrue(sub.co_authors.filter(id=coauthor2.id).exists())

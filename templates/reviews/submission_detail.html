@@ -510,7 +510,7 @@
       </div>
       <div class="modal-body pt-1">
         <p class="small text-muted mb-3">
-          Add any registered scholar by their Email or Enrollment ID. Co-authors can view this paper, read comments, and upload revisions from their Student Dashboard.
+          Search registered students by name to add them as co-authors. Co-authors can view this paper, read comments, and upload revisions from their Student Dashboard.
         </p>
 
         {% if co_authors %}
@@ -519,9 +519,11 @@
             <div class="list-group-item d-flex justify-content-between align-items-center py-2 px-3">
               <div>
                 <div class="small fw-semibold">{{ co.full_name }}</div>
+                {% if co.enrollment_id or co.batch %}
                 <div class="text-muted" style="font-size: 0.74rem;">
-                  {{ co.email }}{% if co.enrollment_id %} &bull; <code>{{ co.enrollment_id }}</code>{% endif %}
+                  {% if co.enrollment_id %}<code>{{ co.enrollment_id }}</code>{% endif %}{% if co.enrollment_id and co.batch %} &bull; {% endif %}{% if co.batch %}{{ co.batch }}{% endif %}
                 </div>
+                {% endif %}
               </div>
               <form method="post" action="{% url 'reviews:remove_coauthor' submission.pk co.id %}" class="m-0">
                 {% csrf_token %}
@@ -536,16 +538,22 @@
           </div>
         {% endif %}
 
-        <form method="post" action="{% url 'reviews:add_coauthor' submission.pk %}">
+        <label class="form-label small fw-semibold" for="detailCoauthorSearchInput">
+          Add Registered Student
+        </label>
+        <input type="text"
+               id="detailCoauthorSearchInput"
+               class="form-control form-control-sm mb-2"
+               placeholder="Search registered students by name..."
+               autocomplete="off"
+               data-search-url="{% url 'reviews:search_students_api' %}?exclude_submission={{ submission.pk }}"
+               data-add-url="{% url 'reviews:add_coauthor' submission.pk %}">
+        <div id="detailCoauthorResults"
+             class="list-group border rounded"
+             style="max-height: 220px; overflow-y: auto;"></div>
+        <form method="post" action="{% url 'reviews:add_coauthor' submission.pk %}" id="detailAddCoauthorForm" class="d-none">
           {% csrf_token %}
-          <label class="form-label small fw-semibold" for="{{ add_coauthor_form.identifier.id_for_label }}">
-            {{ add_coauthor_form.identifier.label }}
-          </label>
-          <div class="input-group input-group-sm">
-            {{ add_coauthor_form.identifier }}
-            <button type="submit" class="btn btn-primary px-3">Add</button>
-          </div>
-          <div class="form-text">Comma-separated to add multiple registered co-authors at once.</div>
+          <input type="hidden" name="student_id" id="detailAddCoauthorId">
         </form>
       </div>
     </div>
@@ -602,6 +610,80 @@
       try {
         localStorage.removeItem(key);
       } catch (_) {}
+    });
+  })();
+</script>
+{% endif %}
+{% if can_manage_coauthors %}
+<script>
+  // Live registered-student name search inside Co-Authors modal
+  (function () {
+    const modalEl = document.getElementById("coAuthorsModal");
+    const inputEl = document.getElementById("detailCoauthorSearchInput");
+    const resultsEl = document.getElementById("detailCoauthorResults");
+    const addForm = document.getElementById("detailAddCoauthorForm");
+    const addIdInput = document.getElementById("detailAddCoauthorId");
+    if (!modalEl || !inputEl || !resultsEl || !addForm || !addIdInput) return;
+
+    const baseUrl = inputEl.dataset.searchUrl;
+    let debounceTimer = null;
+
+    async function fetchMatches(query) {
+      try {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        const resp = await fetch(baseUrl + sep + "q=" + encodeURIComponent(query), { credentials: "same-origin" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const students = data.students || [];
+        resultsEl.innerHTML = "";
+        if (!students.length) {
+          const empty = document.createElement("div");
+          empty.className = "list-group-item small text-muted text-center py-2";
+          empty.textContent = query ? "No registered students match '" + query + "'." : "No other registered students available.";
+          resultsEl.appendChild(empty);
+          return;
+        }
+        students.forEach(function (stu) {
+          const row = document.createElement("div");
+          row.className = "list-group-item d-flex justify-content-between align-items-center py-2 px-3";
+          const info = document.createElement("div");
+          const nameEl = document.createElement("div");
+          nameEl.className = "small fw-medium";
+          nameEl.textContent = stu.full_name;
+          info.appendChild(nameEl);
+          if (stu.enrollment_id || stu.batch) {
+            const sub = document.createElement("div");
+            sub.className = "text-muted";
+            sub.style.fontSize = "0.72rem";
+            sub.textContent = [stu.enrollment_id, stu.batch].filter(Boolean).join(" • ");
+            info.appendChild(sub);
+          }
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-outline-primary btn-sm py-0 px-2";
+          btn.textContent = "+ Add";
+          btn.addEventListener("click", function () {
+            addIdInput.value = String(stu.id);
+            addForm.submit();
+          });
+          row.appendChild(info);
+          row.appendChild(btn);
+          resultsEl.appendChild(row);
+        });
+      } catch (_) {}
+    }
+
+    inputEl.addEventListener("input", function () {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(function () {
+        fetchMatches(inputEl.value.trim());
+      }, 160);
+    });
+
+    modalEl.addEventListener("shown.bs.modal", function () {
+      inputEl.value = "";
+      fetchMatches("");
+      inputEl.focus();
     });
   })();
 </script>

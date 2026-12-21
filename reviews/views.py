@@ -13,6 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
+from accounts.models import User
 from accounts.utils import get_teacher_invite_token
 
 from .converters import generate_pdf_preview, render_docx_to_safe_html
@@ -343,7 +344,7 @@ def submission_create_view(request):
         submission.status = Submission.Status.SUBMITTED
         submission.save()
 
-        co_authors = form.cleaned_data.get("co_author_identifiers") or []
+        co_authors = form.get_resolved_coauthors()
         if co_authors:
             submission.co_authors.set(co_authors)
 
@@ -838,37 +839,81 @@ def assign_reviewers_view(request, pk):
 
 
 @login_required
+@require_http_methods(["GET"])
+def search_students_api_view(request):
+    """Search active registered student accounts by name (or enrollment ID) for co-author selection."""
+    q = (request.GET.get("q") or "").strip()
+    exclude_sub_id = (request.GET.get("exclude_submission") or "").strip()
+
+    qs = User.objects.filter(role=User.Role.STUDENT, is_active=True)
+    if request.user.is_student:
+        qs = qs.exclude(id=request.user.id)
+
+    if exclude_sub_id.isdigit():
+        sub = Submission.objects.filter(pk=int(exclude_sub_id)).first()
+        if sub and (sub.student_id == request.user.id or request.user.is_coordinator):
+            exclude_ids = {sub.student_id} | set(sub.co_authors.values_list("id", flat=True))
+            qs = qs.exclude(id__in=exclude_ids)
+
+    if q:
+        qs = qs.filter(Q(full_name__icontains=q) | Q(enrollment_id__icontains=q))
+
+    students = [
+        {
+            "id": u.id,
+            "full_name": u.full_name,
+            "enrollment_id": u.enrollment_id or "",
+            "batch": u.batch or "",
+        }
+        for u in qs.order_by("full_name")[:15]
+    ]
+    return JsonResponse({"students": students})
+
+
+@login_required
 @require_http_methods(["POST"])
 def add_coauthor_view(request, pk):
     submission = get_object_or_404(Submission, pk=pk)
     if request.user.id != submission.student_id and not request.user.is_coordinator:
         raise PermissionDenied("Only the primary author or coordinator can manage co-authors.")
 
-    form = AddCoAuthorForm(request.POST, submission=submission)
-    if form.is_valid():
-        candidates = form.cleaned_data["identifier"]
-        existing_ids = set(submission.co_authors.values_list("id", flat=True))
-        newly_added = [u for u in candidates if u.id not in existing_ids]
-        if newly_added:
-            submission.co_authors.add(*newly_added)
-            names = ", ".join(u.full_name for u in newly_added)
-            ActivityLog.objects.create(
-                submission=submission,
-                actor=request.user,
-                action="Added Co-Author",
-                details=f"Added: {names}",
-            )
-            notify_coauthor_added(submission, newly_added, added_by=request.user, request=request)
-            messages.success(
-                request,
-                f"Added co-author(s): {names}. They now have access to this submission from their Student Dashboard.",
-            )
-        else:
-            messages.info(request, "That scholar is already listed as a co-author on this submission.")
+    candidates = []
+    student_id_raw = (request.POST.get("student_id") or "").strip()
+    if student_id_raw.isdigit():
+        student_obj = User.objects.filter(
+            pk=int(student_id_raw), role=User.Role.STUDENT, is_active=True
+        ).exclude(pk=submission.student_id).first()
+        if not student_obj:
+            messages.error(request, "Selected student account was not found.")
+            return redirect("reviews:submission_detail", pk=submission.pk)
+        candidates = [student_obj]
     else:
-        for err_list in form.errors.values():
-            for err in err_list:
-                messages.error(request, err)
+        form = AddCoAuthorForm(request.POST, submission=submission)
+        if not form.is_valid():
+            for err_list in form.errors.values():
+                for err in err_list:
+                    messages.error(request, err)
+            return redirect("reviews:submission_detail", pk=submission.pk)
+        candidates = form.cleaned_data["identifier"]
+
+    existing_ids = set(submission.co_authors.values_list("id", flat=True))
+    newly_added = [u for u in candidates if u.id not in existing_ids]
+    if newly_added:
+        submission.co_authors.add(*newly_added)
+        names = ", ".join(u.full_name for u in newly_added)
+        ActivityLog.objects.create(
+            submission=submission,
+            actor=request.user,
+            action="Added Co-Author",
+            details=f"Added: {names}",
+        )
+        notify_coauthor_added(submission, newly_added, added_by=request.user, request=request)
+        messages.success(
+            request,
+            f"Added co-author(s): {names}. They now have access to this submission from their Student Dashboard.",
+        )
+    else:
+        messages.info(request, "That scholar is already listed as a co-author on this submission.")
 
     return redirect("reviews:submission_detail", pk=submission.pk)
 

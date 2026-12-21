@@ -43,7 +43,9 @@
         </div>
 
         {% for field in form %}
-          {% if field.name != 'submission_type' %}
+          {% if field.is_hidden %}
+            {{ field }}
+          {% elif field.name != 'submission_type' %}
           <div class="mb-3">
             <label class="form-label fw-medium" for="{{ field.id_for_label }}">
               {{ field.label }}{% if field.field.required %} <span class="text-danger">*</span>{% endif %}
@@ -58,6 +60,27 @@
           </div>
           {% endif %}
         {% endfor %}
+
+        <!-- Co-Author Live Search Bar (Registered Student Names) -->
+        <div class="mb-3">
+          <label class="form-label fw-medium" for="coauthorSearchInput">Co-Author(s) (Optional)</label>
+          <div id="selectedCoauthorsWrap" class="d-flex flex-wrap gap-1 mb-2" style="display:none !important;"></div>
+          <div class="position-relative">
+            <input type="text"
+                   id="coauthorSearchInput"
+                   class="form-control"
+                   placeholder="Search registered students by name..."
+                   autocomplete="off"
+                   data-search-url="{% url 'reviews:search_students_api' %}">
+            <div id="coauthorSearchResults"
+                 class="list-group shadow-sm position-absolute w-100 mt-1"
+                 style="z-index: 1050; max-height: 220px; overflow-y: auto; display: none;"></div>
+          </div>
+          <div class="form-text">Start typing a registered student's name and click to add them as a co-author.</div>
+          {% if form.co_author_identifiers.errors %}
+            <div class="text-danger small mt-1">{{ form.co_author_identifiers.errors }}</div>
+          {% endif %}
+        </div>
 
         <div class="d-flex gap-2">
           <button type="submit" class="btn btn-primary" id="submitBtn">Submit</button>
@@ -95,6 +118,100 @@
       el.addEventListener("change", syncLabels);
     });
     syncLabels();
+
+    // Live registered-student name search for Co-Authors
+    const searchInput = document.getElementById("coauthorSearchInput");
+    const resultsBox = document.getElementById("coauthorSearchResults");
+    const chipsWrap = document.getElementById("selectedCoauthorsWrap");
+    const hiddenIds = document.getElementById("id_co_author_ids");
+    if (searchInput && resultsBox && chipsWrap && hiddenIds) {
+      const searchUrl = searchInput.dataset.searchUrl;
+      const selected = new Map();
+      let debounceTimer = null;
+
+      function syncHiddenAndChips() {
+        hiddenIds.value = Array.from(selected.keys()).join(",");
+        chipsWrap.innerHTML = "";
+        if (!selected.size) {
+          chipsWrap.setAttribute("style", "display:none !important;");
+          return;
+        }
+        chipsWrap.removeAttribute("style");
+        selected.forEach(function (stu, id) {
+          const chip = document.createElement("span");
+          chip.className = "badge rounded-pill text-bg-light border text-dark d-inline-flex align-items-center gap-1 py-1 px-2";
+          chip.textContent = stu.full_name + (stu.enrollment_id ? " (" + stu.enrollment_id + ")" : "");
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "btn-close ms-1";
+          rm.style.fontSize = "0.55rem";
+          rm.setAttribute("aria-label", "Remove co-author");
+          rm.addEventListener("click", function () {
+            selected.delete(id);
+            syncHiddenAndChips();
+          });
+          chip.appendChild(rm);
+          chipsWrap.appendChild(chip);
+        });
+      }
+
+      async function runSearch(query) {
+        try {
+          const resp = await fetch(searchUrl + "?q=" + encodeURIComponent(query), { credentials: "same-origin" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          const list = (data.students || []).filter(function (s) {
+            return !selected.has(s.id);
+          });
+          resultsBox.innerHTML = "";
+          if (!list.length) {
+            const empty = document.createElement("div");
+            empty.className = "list-group-item small text-muted";
+            empty.textContent = query ? "No registered students match '" + query + "'." : "No other registered students found.";
+            resultsBox.appendChild(empty);
+          } else {
+            list.forEach(function (stu) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "list-group-item list-group-item-action d-flex justify-content-between align-items-center py-2 px-3 small";
+              const left = document.createElement("span");
+              left.className = "fw-medium";
+              left.textContent = stu.full_name;
+              const right = document.createElement("span");
+              right.className = "text-muted";
+              right.style.fontSize = "0.74rem";
+              right.textContent = stu.enrollment_id || stu.batch || "+ Add";
+              btn.appendChild(left);
+              btn.appendChild(right);
+              btn.addEventListener("click", function () {
+                selected.set(stu.id, stu);
+                syncHiddenAndChips();
+                searchInput.value = "";
+                resultsBox.style.display = "none";
+                searchInput.focus();
+              });
+              resultsBox.appendChild(btn);
+            });
+          }
+          resultsBox.style.display = "block";
+        } catch (_) {}
+      }
+
+      searchInput.addEventListener("input", function () {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(function () {
+          runSearch(searchInput.value.trim());
+        }, 160);
+      });
+      searchInput.addEventListener("focus", function () {
+        runSearch(searchInput.value.trim());
+      });
+      document.addEventListener("click", function (ev) {
+        if (!searchInput.contains(ev.target) && !resultsBox.contains(ev.target)) {
+          resultsBox.style.display = "none";
+        }
+      });
+    }
   })();
 </script>
 {% endblock %}

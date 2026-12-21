@@ -90,16 +90,13 @@ class SubmissionCreateForm(forms.ModelForm):
             attrs={"class": "form-control", "placeholder": "https://docs.google.com/document/d/..."}
         ),
     )
-    co_author_identifiers = forms.CharField(
-        label="Co-Author(s) — Registered Email or Enrollment ID (Optional)",
+    co_author_ids = forms.CharField(
         required=False,
-        help_text="Enter the registered email or Enrollment ID of any co-author (comma-separated for multiple). Co-authors must already have an account.",
-        widget=forms.TextInput(
-            attrs={
-                "class": "form-control",
-                "placeholder": "e.g. coauthor@sanskrit.ac.in, CSU2025002",
-            }
-        ),
+        widget=forms.HiddenInput(),
+    )
+    co_author_identifiers = forms.CharField(
+        required=False,
+        widget=forms.HiddenInput(),
     )
 
     class Meta:
@@ -124,9 +121,36 @@ class SubmissionCreateForm(forms.ModelForm):
     def clean_submission_type(self):
         return self.cleaned_data.get("submission_type") or Submission.SubmissionType.RESEARCH_PAPER
 
+    def clean_co_author_ids(self):
+        raw = (self.cleaned_data.get("co_author_ids") or "").strip()
+        if not raw:
+            return []
+        ids = []
+        for tok in raw.split(","):
+            tok = tok.strip()
+            if tok.isdigit():
+                ids.append(int(tok))
+        if not ids:
+            return []
+        qs = User.objects.filter(id__in=ids, role=User.Role.STUDENT, is_active=True)
+        if self.user:
+            qs = qs.exclude(id=self.user.id)
+        return list(qs.order_by("full_name"))
+
     def clean_co_author_identifiers(self):
         raw = self.cleaned_data.get("co_author_identifiers", "")
         return resolve_coauthors(raw, primary_student=self.user)
+
+    def get_resolved_coauthors(self):
+        combined = []
+        seen = set()
+        for u in (self.cleaned_data.get("co_author_ids") or []) + (
+            self.cleaned_data.get("co_author_identifiers") or []
+        ):
+            if u.id not in seen:
+                combined.append(u)
+                seen.add(u.id)
+        return combined
 
 
 class AddCoAuthorForm(forms.Form):

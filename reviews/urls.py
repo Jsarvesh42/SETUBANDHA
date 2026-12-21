@@ -51,6 +51,7 @@ urlpatterns = [
         name="annotation_reply_api",
     ),
     path("export/progress.csv", views.export_progress_csv_view, name="export_progress_csv"),
+    path("api/students/search/", views.search_students_api_view, name="search_students_api"),
     path("notifications/<int:notif_id>/dismiss/", views.dismiss_notification_view, name="dismiss_notification"),
     path("notifications/dismiss-all/", views.dismiss_all_notifications_view, name="dismiss_all_notifications"),
 ]
