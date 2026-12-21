@@ -9,6 +9,11 @@ urlpatterns = [
     path("submissions/new/", views.submission_create_view, name="submission_create"),
     path("submissions/<int:pk>/", views.submission_detail_view, name="submission_detail"),
     path("submissions/<int:pk>/comment/", views.add_comment_view, name="add_comment"),
+    path(
+        "submissions/<int:pk>/comment/<int:comment_id>/delete/",
+        views.delete_comment_view,
+        name="delete_comment",
+    ),
     path("submissions/<int:pk>/revise/", views.upload_revision_view, name="upload_revision"),
     path("submissions/<int:pk>/review/", views.submit_review_view, name="submit_review"),
     path("submissions/<int:pk>/assign/", views.assign_reviewers_view, name="assign_reviewers"),

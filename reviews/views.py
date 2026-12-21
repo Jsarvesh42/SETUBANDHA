@@ -438,7 +438,13 @@ def submission_detail_view(request, pk):
             author_label = submission.reviewer_label_for(c.author, request.user)
         else:
             author_label = c.author.full_name
-        comments_display.append({"comment": c, "author_label": author_label})
+        comments_display.append(
+            {
+                "comment": c,
+                "author_label": author_label,
+                "can_delete": c.author_id == request.user.id,
+            }
+        )
 
     logs_display = []
     for log in submission.activity_logs.all():
@@ -565,6 +571,31 @@ def add_comment_view(request, pk):
     v = request.POST.get("version_number")
     url = reverse("reviews:submission_detail", args=[submission.pk])
     return redirect(f"{url}?v={v}" if v else url)
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_comment_view(request, pk, comment_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if not _can_view_submission(request.user, submission):
+        raise PermissionDenied("You do not have access to this submission.")
+
+    comment = get_object_or_404(SubmissionComment, pk=comment_id, submission=submission)
+    if comment.author_id != request.user.id:
+        raise PermissionDenied("You can only delete general comments that you posted.")
+
+    v_num = request.POST.get("version_number") or (comment.version.version_number if comment.version else "")
+    is_internal = comment.is_internal
+    comment.delete()
+
+    ActivityLog.objects.create(
+        submission=submission,
+        actor=request.user,
+        action="Deleted Portal Comment" + (" (Internal)" if is_internal else ""),
+    )
+    messages.success(request, "Comment deleted.")
+    detail_url = reverse("reviews:submission_detail", args=[submission.pk])
+    return redirect(f"{detail_url}?v={v_num}" if v_num else detail_url)
 
 
 @login_required

@@ -338,7 +338,24 @@
                     </div>
                   </div>
                   <p class="small mb-1">{{ c.body|linebreaksbr }}</p>
-                  <div class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</div>
+                  <div class="d-flex justify-content-between align-items-center">
+                    <span class="text-muted" style="font-size: 0.72rem;">{{ c.created_at|date:"d M Y, H:i" }}</span>
+                    {% if item.can_delete %}
+                      <form method="post"
+                            action="{% url 'reviews:delete_comment' submission.pk c.id %}"
+                            class="m-0"
+                            data-confirm-title="Delete Comment"
+                            data-confirm="Delete this general comment?">
+                        {% csrf_token %}
+                        {% if active_version %}
+                          <input type="hidden" name="version_number" value="{{ active_version.version_number }}">
+                        {% endif %}
+                        <button type="submit" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size: 0.74rem;">
+                          Delete
+                        </button>
+                      </form>
+                    {% endif %}
+                  </div>
                 </div>
                 {% endwith %}
               {% endfor %}

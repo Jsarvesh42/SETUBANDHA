@@ -1535,3 +1535,48 @@ class ReviewWorkflowTests(TestCase):
             self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Removable Draft Paper")
             self.client.force_login(self.teacher)
             self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Removable Draft Paper")
+
+    def test_commenter_can_delete_own_general_comment_only(self):
+        from reviews.models import SubmissionComment
+
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+            self.client.post(
+                reverse("reviews:submission_create"),
+                {"title": "General Comment Delete Test", "pdf_file": self._pdf("gc.pdf")},
+            )
+            sub = Submission.objects.get()
+            sub.assigned_teachers.set([self.teacher])
+
+            # Student posts a general comment
+            self.client.post(
+                reverse("reviews:add_comment", args=[sub.pk]),
+                {"page_ref": "p. 1", "body": "Student general note to delete."},
+            )
+            stu_comment = SubmissionComment.objects.get()
+
+            # Teacher posts a general comment
+            self.client.force_login(self.teacher)
+            self.client.post(
+                reverse("reviews:add_comment", args=[sub.pk]),
+                {"page_ref": "p. 2", "body": "Reviewer general note."},
+            )
+            teacher_comment = SubmissionComment.objects.exclude(pk=stu_comment.pk).get()
+
+            # Teacher cannot delete Student's comment (403)
+            self.assertEqual(
+                self.client.post(reverse("reviews:delete_comment", args=[sub.pk, stu_comment.pk])).status_code,
+                403,
+            )
+            # Teacher CAN delete their own comment
+            t_del = self.client.post(reverse("reviews:delete_comment", args=[sub.pk, teacher_comment.pk]))
+            self.assertEqual(t_del.status_code, 302)
+            self.assertFalse(SubmissionComment.objects.filter(pk=teacher_comment.pk).exists())
+
+            # Student sees Delete button on their own comment and deletes it
+            self.client.force_login(self.student)
+            detail = self.client.get(reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertContains(detail, reverse("reviews:delete_comment", args=[sub.pk, stu_comment.pk]))
+            s_del = self.client.post(reverse("reviews:delete_comment", args=[sub.pk, stu_comment.pk]))
+            self.assertEqual(s_del.status_code, 302)
+            self.assertEqual(SubmissionComment.objects.count(), 0)
