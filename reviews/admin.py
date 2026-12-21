@@ -16,8 +16,8 @@ from .models import (
 class SubmissionAdmin(admin.ModelAdmin):
     list_display = ("title", "submission_type", "student", "iks_domain", "status", "review_visibility", "updated_at")
     list_filter = ("submission_type", "status", "review_visibility", "iks_domain")
-    search_fields = ("title", "student__full_name", "student__enrollment_id", "iks_domain")
-    filter_horizontal = ("assigned_teachers",)
+    search_fields = ("title", "student__full_name", "student__enrollment_id", "co_authors__full_name", "iks_domain")
+    filter_horizontal = ("co_authors", "assigned_teachers")
 
 
 @admin.register(SubmissionVersion)

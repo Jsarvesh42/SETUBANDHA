@@ -1354,3 +1354,113 @@ class ReviewWorkflowTests(TestCase):
 
         # Must not raise ValidationError for size > 25 MB
         validate_pdf_file(FakeLargePDF(b"%PDF-1.7\n%large-manuscript\n%%EOF"))
+
+    def test_coauthor_add_before_and_after_submission_dashboard_access_and_notifications(self):
+        coauthor1 = User.objects.create_user(
+            email="co1@sanskrit.ac.in",
+            enrollment_id="CSU2025091",
+            full_name="Ananya Coauthor",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        coauthor2 = User.objects.create_user(
+            email="co2@sanskrit.ac.in",
+            enrollment_id="CSU2025092",
+            full_name="Rohan Coauthor",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        outsider = User.objects.create_user(
+            email="outsider@sanskrit.ac.in",
+            enrollment_id="CSU2025099",
+            full_name="Other Scholar",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            self.client.force_login(self.student)
+
+            # 1. Unregistered email rejected before submitting
+            bad_resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "title": "Joint Nyaya Paper",
+                    "co_author_identifiers": "nobody@example.com",
+                    "pdf_file": self._pdf("joint.pdf"),
+                },
+            )
+            self.assertEqual(bad_resp.status_code, 200)
+            self.assertContains(bad_resp, "must register an account first")
+            self.assertEqual(Submission.objects.count(), 0)
+
+            # 2. Submit WITH registered coauthor1 (by email)
+            mail.outbox.clear()
+            ok_resp = self.client.post(
+                reverse("reviews:submission_create"),
+                {
+                    "title": "Joint Nyaya Paper",
+                    "co_author_identifiers": coauthor1.email,
+                    "pdf_file": self._pdf("joint.pdf"),
+                },
+            )
+            sub = Submission.objects.get()
+            self.assertRedirects(ok_resp, reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertTrue(sub.co_authors.filter(id=coauthor1.id).exists())
+            self.assertTrue(any(coauthor1.email in m.to and "Co-Author" in m.subject for m in mail.outbox))
+
+            # coauthor1 sees the paper on their Student Dashboard + popup alert + can open & upload revision
+            self.client.force_login(coauthor1)
+            co1_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(co1_dash, "Joint Nyaya Paper")
+            self.assertContains(co1_dash, "Co-Author")
+            self.assertContains(co1_dash, "Added as Co-Author")
+            self.assertEqual(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])).status_code, 200)
+
+            # coauthor1 can upload revision v2
+            rev_resp = self.client.post(
+                reverse("reviews:upload_revision", args=[sub.pk]),
+                {"pdf_file": self._pdf("joint_v2.pdf"), "response_to_reviewers": "Co-author updated citations."},
+            )
+            self.assertRedirects(rev_resp, reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertEqual(sub.versions.count(), 2)
+
+            # Outsider cannot access the paper
+            self.client.force_login(outsider)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
+            self.assertEqual(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])).status_code, 403)
+
+            # 3. Primary student adds coauthor2 AFTER submission (by Enrollment ID)
+            self.client.force_login(self.student)
+            add_resp = self.client.post(
+                reverse("reviews:add_coauthor", args=[sub.pk]),
+                {"identifier": coauthor2.enrollment_id},
+            )
+            self.assertRedirects(add_resp, reverse("reviews:submission_detail", args=[sub.pk]))
+            self.assertTrue(sub.co_authors.filter(id=coauthor2.id).exists())
+
+            # coauthor2 sees the paper on their Student Dashboard
+            self.client.force_login(coauthor2)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
+
+            # 4. Coordinator approves -> primary author AND co-authors get Congratulations email + popup
+            mail.outbox.clear()
+            self.client.force_login(self.coordinator)
+            self.client.post(
+                reverse("reviews:submit_review", args=[sub.pk]),
+                {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+            )
+            self.assertTrue(any(coauthor1.email in m.to and "Congratulations" in m.subject for m in mail.outbox))
+            self.assertTrue(any(coauthor2.email in m.to and "Congratulations" in m.subject for m in mail.outbox))
+            self.client.force_login(coauthor1)
+            self.assertContains(self.client.get(reverse("reviews:dashboard")), "Congratulations! Submission Approved")
+
+            # 5. Primary student removes coauthor2 -> coauthor2 loses access
+            self.client.force_login(self.student)
+            self.client.post(reverse("reviews:remove_coauthor", args=[sub.pk, coauthor2.id]))
+            self.client.force_login(coauthor2)
+            self.assertNotContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
+            self.assertEqual(self.client.get(reverse("reviews:submission_detail", args=[sub.pk])).status_code, 403)

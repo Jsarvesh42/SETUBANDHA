@@ -85,6 +85,12 @@ class Submission(models.Model):
         on_delete=models.CASCADE,
         related_name="submissions",
     )
+    co_authors = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        related_name="coauthored_submissions",
+        blank=True,
+        limit_choices_to={"role": "student"},
+    )
     submission_type = models.CharField(
         max_length=25,
         choices=SubmissionType.choices,
@@ -121,6 +127,27 @@ class Submission(models.Model):
     @property
     def latest_version(self):
         return self.versions.order_by("-version_number").first()
+
+    def is_author(self, user):
+        if not user or not user.is_authenticated:
+            return False
+        if user.id == self.student_id:
+            return True
+        return self.co_authors.filter(id=user.id).exists()
+
+    @property
+    def all_authors(self):
+        authors = [self.student]
+        seen = {self.student_id}
+        for co in self.co_authors.all():
+            if co.id not in seen:
+                authors.append(co)
+                seen.add(co.id)
+        return authors
+
+    @property
+    def authors_display(self):
+        return ", ".join(a.full_name for a in self.all_authors if a)
 
     def reviewer_label_for(self, reviewer, viewer):
         """Return reviewer display name respecting single-blind vs open visibility."""

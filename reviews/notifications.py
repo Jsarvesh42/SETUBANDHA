@@ -69,6 +69,16 @@ def _active_coordinators():
     )
 
 
+def _active_authors(submission):
+    authors = []
+    seen = set()
+    for u in [submission.student, *list(submission.co_authors.filter(is_active=True))]:
+        if u and u.is_active and u.id not in seen:
+            authors.append(u)
+            seen.add(u.id)
+    return authors
+
+
 def notify_paper_submitted(submission, version, request=None):
     coordinators = _active_coordinators()
     detail_path = reverse("reviews:submission_detail", args=[submission.pk])
@@ -130,15 +140,45 @@ def notify_student_upload_confirmed(submission, version, request=None):
         request,
     )
     kind = "initial submission" if version.version_number == 1 else f"revision (v{version.version_number})"
+    authors = _active_authors(submission)
+    greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
     _safe_send(
         subject=f"[Setubandha Journal] Upload Confirmed (v{version.version_number}): {submission.title}",
         message=(
-            f"Namaste {submission.student.full_name},\n\n"
+            f"Namaste {greeting},\n\n"
             f"This is to confirm that your {kind} for your {submission.get_submission_type_display()} "
             f"'{submission.title}' (v{version.version_number}) has been successfully uploaded and recorded.\n\n"
             f"View your submission and track review progress:\n{detail_url}\n"
         ),
-        recipients=[submission.student.email],
+        recipients=[a.email for a in authors],
+    )
+
+
+def notify_coauthor_added(submission, added_coauthors, added_by, request=None):
+    """Notify newly added co-authors via email and dashboard pop-up alert."""
+    active = [u for u in added_coauthors if u and u.is_active]
+    if not active:
+        return
+    detail_path = reverse("reviews:submission_detail", args=[submission.pk])
+    detail_url = _build_url(f"{detail_path}?as=student", request)
+    for co in active:
+        _safe_send(
+            subject=f"[Setubandha Journal] Added as Co-Author: {submission.title}",
+            message=(
+                f"Namaste {co.full_name},\n\n"
+                f"{added_by.full_name} has added you as a co-author on the "
+                f"{submission.get_submission_type_display()} '{submission.title}'.\n\n"
+                f"This paper is now accessible from your Student Dashboard:\n{detail_url}\n"
+            ),
+            recipients=[co.email],
+        )
+    _create_portal_alerts(
+        active,
+        title="Added as Co-Author",
+        message=f"{added_by.full_name} added you as a co-author on '{submission.title}'.",
+        action_url=detail_path,
+        submission=submission,
+        level=PortalNotification.Level.INFO,
     )
 
 
@@ -153,20 +193,22 @@ def notify_paper_approved(submission, version=None, request=None):
     ver_q = f"?v={ver_num}&as=student" if ver_num else "?as=student"
     detail_url = _build_url(f"{detail_path}{ver_q}", request)
     ver_label = f" (v{ver_num})" if ver_num else ""
+    authors = _active_authors(submission)
+    greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
     _safe_send(
         subject=f"[Setubandha Journal] Congratulations! Approved: {submission.title}",
         message=(
-            f"Namaste {submission.student.full_name},\n\n"
+            f"Namaste {greeting},\n\n"
             f"Congratulations! We are pleased to inform you that your {submission.get_submission_type_display()} "
             f"'{submission.title}'{ver_label} has been approved.\n\n"
             f"You can view your approved submission and comments here:\n{detail_url}\n\n"
             f"Warm regards,\n"
             f"Central Sanskrit University — Setubandha IKS Journal Portal\n"
         ),
-        recipients=[submission.student.email],
+        recipients=[a.email for a in authors],
     )
     _create_portal_alerts(
-        [submission.student],
+        authors,
         title="Congratulations! Submission Approved",
         message=f"Your {submission.get_submission_type_display()} '{submission.title}'{ver_label} has been approved.",
         action_url=action_path,
@@ -228,20 +270,22 @@ def notify_review_submitted(submission, feedback, request=None):
     if submission.status == submission.Status.REVISIONS_REQUESTED:
         next_action += f"\nWhen ready, upload your revised version here:\n{revise_url}\n"
 
+    authors = _active_authors(submission)
+    greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
     _safe_send(
         subject=f"[Setubandha Journal] Review Update on '{submission.title}'",
         message=(
-            f"Namaste {submission.student.full_name},\n\n"
+            f"Namaste {greeting},\n\n"
             f"A review decision has been posted on version v{feedback.version.version_number} "
             f"of your {submission.get_submission_type_display()} '{submission.title}'.\n"
             f"Decision: {feedback.get_recommendation_display()}\n"
             f"Current Status: {submission.get_status_display()}\n\n"
             f"{next_action}"
         ),
-        recipients=[submission.student.email],
+        recipients=[a.email for a in authors],
     )
     _create_portal_alerts(
-        [submission.student],
+        authors,
         title=f"Revision Requested (v{feedback.version.version_number})",
         message=f"Your submission '{submission.title}' needs revision. Open it to view the highlighted comments.",
         action_url=detail_path,
@@ -317,19 +361,21 @@ def notify_student_comments_updated(submission, version, request=None):
     detail_path = f"{reverse('reviews:submission_detail', args=[submission.pk])}?v={ver_num}"
     detail_url = _build_url(f"{detail_path}&as=student", request)
     revise_url = _build_url(f"{reverse('reviews:upload_revision', args=[submission.pk])}?as=student", request)
+    authors = _active_authors(submission)
+    greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
     _safe_send(
         subject=f"[Setubandha Journal] Updated Comments on v{ver_num}: {submission.title}",
         message=(
-            f"Namaste {submission.student.full_name},\n\n"
+            f"Namaste {greeting},\n\n"
             f"Additional highlights or comments have been added to version v{ver_num} "
             f"of your {submission.get_submission_type_display()} '{submission.title}'.\n\n"
             f"View the updated feedback:\n{detail_url}\n\n"
             f"Upload your revised version when ready:\n{revise_url}\n"
         ),
-        recipients=[submission.student.email],
+        recipients=[a.email for a in authors],
     )
     _create_portal_alerts(
-        [submission.student],
+        authors,
         title=f"Updated Comments on v{ver_num}",
         message=f"Additional highlights or comments were added to '{submission.title}' (v{ver_num}).",
         action_url=detail_path,

@@ -151,12 +151,20 @@
               {% if sub.iks_domain %}
                 <span class="badge text-bg-light border text-muted" style="font-size: 0.68rem;">{{ sub.iks_domain }}</span>
               {% endif %}
+              {% if row.is_coauthor %}
+                <span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size: 0.68rem;">Co-Author</span>
+              {% endif %}
             </div>
           </td>
           <td>
             <div class="small fw-medium">{{ sub.student.full_name }}</div>
             {% if sub.student.enrollment_id %}
               <div class="text-muted" style="font-size: 0.72rem;"><code>{{ sub.student.enrollment_id }}</code></div>
+            {% endif %}
+            {% if row.co_authors %}
+              <div class="text-muted" style="font-size: 0.72rem;">
+                + {% for co in row.co_authors %}{{ co.full_name }}{% if not forloop.last %}, {% endif %}{% endfor %}
+              </div>
             {% endif %}
           </td>
           {% if user.is_coordinator %}
@@ -257,7 +265,8 @@
         {% if v %}<span class="badge rounded-pill text-bg-light border text-dark">v{{ v.version_number }}</span>{% endif %}
       </div>
       <div class="small text-muted mb-2">
-        {{ sub.student.full_name }}
+        {{ sub.student.full_name }}{% if row.co_authors %}, {% for co in row.co_authors %}{{ co.full_name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}
+        {% if row.is_coauthor %}<span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle ms-1" style="font-size: 0.66rem;">Co-Author</span>{% endif %}
         {% if sub.iks_domain %} &bull; {{ sub.iks_domain }}{% endif %}
       </div>
       <div class="d-flex flex-wrap align-items-center gap-1 mb-2">

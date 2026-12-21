@@ -3,9 +3,59 @@ from urllib.parse import urlparse
 from django import forms
 from django.core.exceptions import ValidationError
 
+from accounts.backends import find_user_by_identifier
 from accounts.models import User
 
 from .models import ReviewFeedback, Submission, SubmissionComment, validate_pdf_file
+
+
+def resolve_coauthors(raw_text, primary_student=None):
+    """
+    Resolve comma/newline-separated Emails or Enrollment IDs into active registered
+    Student accounts. Raises ValidationError if any identifier is unregistered,
+    inactive, not a student account, or matches the primary student.
+    """
+    tokens = [t.strip() for t in (raw_text or "").replace("\n", ",").split(",") if t.strip()]
+    if not tokens:
+        return []
+
+    found = []
+    seen_ids = set()
+    missing = []
+    non_students = []
+    self_added = False
+
+    for token in tokens:
+        user = find_user_by_identifier(token)
+        if not user or not user.is_active:
+            missing.append(token)
+            continue
+        if primary_student and user.id == primary_student.id:
+            self_added = True
+            continue
+        if not user.is_student:
+            non_students.append(token)
+            continue
+        if user.id not in seen_ids:
+            found.append(user)
+            seen_ids.add(user.id)
+
+    errors = []
+    if missing:
+        errors.append(
+            "No registered active account found for: "
+            + ", ".join(missing)
+            + ". Co-authors must register an account first."
+        )
+    if non_students:
+        errors.append(
+            "Only registered student accounts can be added as co-authors: " + ", ".join(non_students) + "."
+        )
+    if self_added and not found and not missing and not non_students:
+        errors.append("You are already the primary author of this submission.")
+    if errors:
+        raise ValidationError(" ".join(errors))
+    return found
 
 
 def validate_google_docs_url(value):
@@ -40,6 +90,17 @@ class SubmissionCreateForm(forms.ModelForm):
             attrs={"class": "form-control", "placeholder": "https://docs.google.com/document/d/..."}
         ),
     )
+    co_author_identifiers = forms.CharField(
+        label="Co-Author(s) — Registered Email or Enrollment ID (Optional)",
+        required=False,
+        help_text="Enter the registered email or Enrollment ID of any co-author (comma-separated for multiple). Co-authors must already have an account.",
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control",
+                "placeholder": "e.g. coauthor@sanskrit.ac.in, CSU2025002",
+            }
+        ),
+    )
 
     class Meta:
         model = Submission
@@ -56,8 +117,40 @@ class SubmissionCreateForm(forms.ModelForm):
             ),
         }
 
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
     def clean_submission_type(self):
         return self.cleaned_data.get("submission_type") or Submission.SubmissionType.RESEARCH_PAPER
+
+    def clean_co_author_identifiers(self):
+        raw = self.cleaned_data.get("co_author_identifiers", "")
+        return resolve_coauthors(raw, primary_student=self.user)
+
+
+class AddCoAuthorForm(forms.Form):
+    identifier = forms.CharField(
+        label="Co-Author's Registered Email or Enrollment ID",
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control form-control-sm",
+                "placeholder": "e.g. coauthor@sanskrit.ac.in or CSU2025002",
+            }
+        ),
+    )
+
+    def __init__(self, *args, submission=None, **kwargs):
+        self.submission = submission
+        super().__init__(*args, **kwargs)
+
+    def clean_identifier(self):
+        raw = self.cleaned_data.get("identifier", "")
+        primary = self.submission.student if self.submission else None
+        users = resolve_coauthors(raw, primary_student=primary)
+        if not users:
+            raise ValidationError("Please enter a registered student's email or Enrollment ID.")
+        return users
 
 
 class RevisionUploadForm(forms.Form):

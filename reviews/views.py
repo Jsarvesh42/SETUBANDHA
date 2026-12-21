@@ -24,6 +24,7 @@ from .drive_archive import (
 from .exporters import export_annotated_docx, export_annotated_pdf
 from .gdocs_importer import import_google_doc_comments_for_version
 from .forms import (
+    AddCoAuthorForm,
     AssignReviewersForm,
     ReviewFeedbackForm,
     RevisionUploadForm,
@@ -41,6 +42,7 @@ from .models import (
     SubmissionVersion,
 )
 from .notifications import (
+    notify_coauthor_added,
     notify_coordinator_reviewer_decision,
     notify_paper_approved,
     notify_paper_submitted,
@@ -55,7 +57,7 @@ from .notifications import (
 def _can_view_submission(user, submission):
     if user.is_coordinator:
         return True
-    if submission.student_id == user.id:
+    if submission.is_author(user):
         return True
     if user.is_teacher and submission.assigned_teachers.filter(id=user.id).exists():
         return True
@@ -185,17 +187,20 @@ def dashboard_view(request):
 
     if user.is_coordinator:
         base_qs = Submission.objects.select_related("student").prefetch_related(
-            "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
+            "co_authors", "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
         )
         action_statuses = [Submission.Status.SUBMITTED, Submission.Status.RESUBMITTED]
     elif user.is_teacher:
         base_qs = user.assigned_submissions.select_related("student").prefetch_related(
-            "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
+            "co_authors", "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
         )
         action_statuses = [Submission.Status.UNDER_REVIEW, Submission.Status.RESUBMITTED]
     else:
-        base_qs = user.submissions.select_related("student").prefetch_related(
-            "assigned_teachers", "versions", "reviews"
+        base_qs = (
+            Submission.objects.filter(Q(student=user) | Q(co_authors=user))
+            .distinct()
+            .select_related("student")
+            .prefetch_related("co_authors", "assigned_teachers", "versions", "reviews")
         )
         action_statuses = [Submission.Status.REVISIONS_REQUESTED]
 
@@ -232,7 +237,9 @@ def dashboard_view(request):
             | Q(iks_domain__icontains=query)
             | Q(student__full_name__icontains=query)
             | Q(student__enrollment_id__icontains=query)
-        )
+            | Q(co_authors__full_name__icontains=query)
+            | Q(co_authors__enrollment_id__icontains=query)
+        ).distinct()
 
     submission_rows = []
     for sub in submissions:
@@ -276,10 +283,13 @@ def dashboard_view(request):
             elif user.is_coordinator:
                 has_ongoing_review = bool(staff_commented_ids - reviewed_all_ids)
 
+        co_authors_list = list(sub.co_authors.all())
         submission_rows.append(
             {
                 "submission": sub,
                 "latest_version": latest_ver,
+                "co_authors": co_authors_list,
+                "is_coauthor": (not is_staff_view and sub.student_id != user.id),
                 "assigned_teachers": assigned_teachers_list,
                 "assigned_count": len(assigned_ids),
                 "reviewed_latest_count": len(reviewed_teacher_ids),
@@ -326,12 +336,16 @@ def submission_create_view(request):
     if not request.user.is_student:
         raise PermissionDenied("Only scholars can submit papers.")
 
-    form = SubmissionCreateForm(request.POST or None, request.FILES or None)
+    form = SubmissionCreateForm(request.POST or None, request.FILES or None, user=request.user)
     if request.method == "POST" and form.is_valid():
         submission = form.save(commit=False)
         submission.student = request.user
         submission.status = Submission.Status.SUBMITTED
         submission.save()
+
+        co_authors = form.cleaned_data.get("co_author_identifiers") or []
+        if co_authors:
+            submission.co_authors.set(co_authors)
 
         version = SubmissionVersion.objects.create(
             submission=submission,
@@ -353,10 +367,15 @@ def submission_create_view(request):
             submission=submission,
             actor=request.user,
             action=f"Submitted {submission.get_submission_type_display()} (v1)",
-            details=f"Title: {submission.title}",
+            details=(
+                f"Title: {submission.title}"
+                + (f" | Co-Authors: {', '.join(u.full_name for u in co_authors)}" if co_authors else "")
+            ),
         )
         notify_paper_submitted(submission, version, request=request)
         notify_student_upload_confirmed(submission, version, request=request)
+        if co_authors:
+            notify_coauthor_added(submission, co_authors, added_by=request.user, request=request)
         messages.success(
             request,
             f"{submission.get_submission_type_display()} submitted (v1) successfully!{gdoc_note}",
@@ -371,6 +390,7 @@ def submission_detail_view(request, pk):
     submission = get_object_or_404(
         Submission.objects.select_related("student").prefetch_related(
             "versions",
+            "co_authors",
             "assigned_teachers",
             "reviews__reviewer",
             "reviews__version",
@@ -433,7 +453,9 @@ def submission_detail_view(request, pk):
         or (request.user.is_teacher and submission.assigned_teachers.filter(id=request.user.id).exists())
     )
     is_finalized = submission.status in {Submission.Status.APPROVED, Submission.Status.REJECTED}
-    can_upload_revision = (request.user.id == submission.student_id) and not is_finalized
+    can_upload_revision = submission.is_author(request.user) and not is_finalized
+    can_manage_coauthors = (request.user.id == submission.student_id) or request.user.is_coordinator
+    co_authors = list(submission.co_authors.all())
 
     latest_version = versions.first()
     my_latest_review = (
@@ -488,6 +510,9 @@ def submission_detail_view(request, pk):
             "can_review": can_review,
             "is_finalized": is_finalized,
             "can_upload_revision": can_upload_revision,
+            "can_manage_coauthors": can_manage_coauthors,
+            "co_authors": co_authors,
+            "add_coauthor_form": AddCoAuthorForm(submission=submission),
             "my_latest_review": my_latest_review,
             "assigned_count": len(assigned_ids),
             "reviewed_latest_count": len(reviewed_latest_ids),
@@ -543,8 +568,8 @@ def add_comment_view(request, pk):
 @login_required
 def upload_revision_view(request, pk):
     submission = get_object_or_404(Submission, pk=pk)
-    if submission.student_id != request.user.id:
-        raise PermissionDenied("Only the submitting scholar can upload a revision.")
+    if not submission.is_author(request.user):
+        raise PermissionDenied("Only an author of this submission can upload a revision.")
 
     if submission.status in {Submission.Status.APPROVED, Submission.Status.REJECTED}:
         raise PermissionDenied("This submission has been finalized and can no longer be revised.")
@@ -671,9 +696,10 @@ def submit_review_view(request, pk):
             )
             notify_review_submitted(submission, feedback, request=request)
             if submission.status == Submission.Status.APPROVED:
+                author_ids = {submission.student_id} | set(submission.co_authors.values_list("id", flat=True))
                 PortalNotification.objects.filter(
                     submission=submission, is_read=False
-                ).exclude(recipient=submission.student).update(is_read=True)
+                ).exclude(recipient_id__in=author_ids).update(is_read=True)
                 archive_submission_to_drive(submission, actor=request.user)
             else:
                 PortalNotification.objects.filter(
@@ -794,9 +820,10 @@ def assign_reviewers_view(request, pk):
             notify_teacher_assigned(submission, newly_assigned, request=request)
         if previous_status != Submission.Status.APPROVED and submission.status == Submission.Status.APPROVED:
             notify_paper_approved(submission, version=submission.latest_version, request=request)
+            author_ids = {submission.student_id} | set(submission.co_authors.values_list("id", flat=True))
             PortalNotification.objects.filter(
                 submission=submission, is_read=False
-            ).exclude(recipient=submission.student).update(is_read=True)
+            ).exclude(recipient_id__in=author_ids).update(is_read=True)
             archive_submission_to_drive(submission, actor=request.user)
         else:
             PortalNotification.objects.filter(
@@ -807,6 +834,65 @@ def assign_reviewers_view(request, pk):
         return redirect("reviews:submission_detail", pk=submission.pk)
 
     return render(request, "reviews/assign_reviewers.html", {"submission": submission, "form": form})
+
+
+@login_required
+@require_http_methods(["POST"])
+def add_coauthor_view(request, pk):
+    submission = get_object_or_404(Submission, pk=pk)
+    if request.user.id != submission.student_id and not request.user.is_coordinator:
+        raise PermissionDenied("Only the primary author or coordinator can manage co-authors.")
+
+    form = AddCoAuthorForm(request.POST, submission=submission)
+    if form.is_valid():
+        candidates = form.cleaned_data["identifier"]
+        existing_ids = set(submission.co_authors.values_list("id", flat=True))
+        newly_added = [u for u in candidates if u.id not in existing_ids]
+        if newly_added:
+            submission.co_authors.add(*newly_added)
+            names = ", ".join(u.full_name for u in newly_added)
+            ActivityLog.objects.create(
+                submission=submission,
+                actor=request.user,
+                action="Added Co-Author",
+                details=f"Added: {names}",
+            )
+            notify_coauthor_added(submission, newly_added, added_by=request.user, request=request)
+            messages.success(
+                request,
+                f"Added co-author(s): {names}. They now have access to this submission from their Student Dashboard.",
+            )
+        else:
+            messages.info(request, "That scholar is already listed as a co-author on this submission.")
+    else:
+        for err_list in form.errors.values():
+            for err in err_list:
+                messages.error(request, err)
+
+    return redirect("reviews:submission_detail", pk=submission.pk)
+
+
+@login_required
+@require_http_methods(["POST"])
+def remove_coauthor_view(request, pk, user_id):
+    submission = get_object_or_404(Submission, pk=pk)
+    if request.user.id != submission.student_id and not request.user.is_coordinator:
+        raise PermissionDenied("Only the primary author or coordinator can manage co-authors.")
+
+    coauthor = submission.co_authors.filter(pk=user_id).first()
+    if coauthor:
+        submission.co_authors.remove(coauthor)
+        PortalNotification.objects.filter(
+            recipient=coauthor, submission=submission, is_read=False
+        ).update(is_read=True)
+        ActivityLog.objects.create(
+            submission=submission,
+            actor=request.user,
+            action="Removed Co-Author",
+            details=f"Removed: {coauthor.full_name}",
+        )
+        messages.success(request, f"Removed {coauthor.full_name} from co-authors.")
+    return redirect("reviews:submission_detail", pk=submission.pk)
 
 
 @login_required
@@ -1162,6 +1248,7 @@ def export_progress_csv_view(request):
             "Title",
             "IKS Domain",
             "Scholar Name",
+            "Co-Authors",
             "Enrollment ID",
             "Scholar Email",
             "Batch",
@@ -1175,12 +1262,13 @@ def export_progress_csv_view(request):
 
     submissions = (
         Submission.objects.select_related("student")
-        .prefetch_related("assigned_teachers", "versions", "reviews")
+        .prefetch_related("co_authors", "assigned_teachers", "versions", "reviews")
         .order_by("-updated_at")
     )
     for sub in submissions:
         latest = sub.latest_version
         reviewers = ", ".join(t.full_name for t in sub.assigned_teachers.all())
+        co_names = ", ".join(c.full_name for c in sub.co_authors.all())
         writer.writerow(
             [
                 sub.id,
@@ -1188,6 +1276,7 @@ def export_progress_csv_view(request):
                 sub.title,
                 sub.iks_domain,
                 sub.student.full_name,
+                co_names,
                 sub.student.enrollment_id or "",
                 sub.student.email,
                 sub.student.batch,

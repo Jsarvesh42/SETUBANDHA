@@ -24,6 +24,10 @@
     <div class="text-muted small">
       Scholar: <strong>{{ submission.student.full_name }}</strong>
       {% if submission.student.enrollment_id %}(<code>{{ submission.student.enrollment_id }}</code>){% endif %}
+      {% if co_authors %}
+        &bull; Co-Author{{ co_authors|length|pluralize }}:
+        {% for co in co_authors %}<strong>{{ co.full_name }}</strong>{% if co.enrollment_id %} (<code>{{ co.enrollment_id }}</code>){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}
+      {% endif %}
       &bull; Mode: {{ submission.get_review_visibility_display }}
       {% if user.is_coordinator and submission.assigned_teachers.all %}
         &bull; Reviewers:
@@ -34,6 +38,11 @@
   <div class="d-flex flex-wrap gap-2">
     {% if user.is_coordinator %}
       <a href="{% url 'reviews:assign_reviewers' submission.pk %}" class="btn btn-outline-dark btn-sm">Assign Reviewers / Status</a>
+    {% endif %}
+    {% if can_manage_coauthors %}
+      <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#coAuthorsModal">
+        {% if co_authors %}Co-Authors ({{ co_authors|length }}){% else %}+ Add Co-Author{% endif %}
+      </button>
     {% endif %}
     {% if can_archive_to_drive %}
       <form method="post" action="{% url 'reviews:archive_submission_drive' submission.pk %}" class="m-0">
@@ -479,6 +488,60 @@
     <button type="button" class="btn btn-primary btn-sm px-3" id="pdfPopoverSaveBtn">Highlight</button>
   </div>
 </div>
+
+{% if can_manage_coauthors %}
+<!-- Co-Authors Management Modal -->
+<div class="modal fade" id="coAuthorsModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow">
+      <div class="modal-header border-bottom-0 pb-1">
+        <h5 class="modal-title fw-bold">Co-Authors</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body pt-1">
+        <p class="small text-muted mb-3">
+          Add any registered scholar by their Email or Enrollment ID. Co-authors can view this paper, read comments, and upload revisions from their Student Dashboard.
+        </p>
+
+        {% if co_authors %}
+          <div class="list-group list-group-flush border rounded mb-3">
+            {% for co in co_authors %}
+            <div class="list-group-item d-flex justify-content-between align-items-center py-2 px-3">
+              <div>
+                <div class="small fw-semibold">{{ co.full_name }}</div>
+                <div class="text-muted" style="font-size: 0.74rem;">
+                  {{ co.email }}{% if co.enrollment_id %} &bull; <code>{{ co.enrollment_id }}</code>{% endif %}
+                </div>
+              </div>
+              <form method="post" action="{% url 'reviews:remove_coauthor' submission.pk co.id %}" class="m-0">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Remove</button>
+              </form>
+            </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="text-muted small border rounded p-2 text-center bg-light mb-3">
+            No co-authors added yet.
+          </div>
+        {% endif %}
+
+        <form method="post" action="{% url 'reviews:add_coauthor' submission.pk %}">
+          {% csrf_token %}
+          <label class="form-label small fw-semibold" for="{{ add_coauthor_form.identifier.id_for_label }}">
+            {{ add_coauthor_form.identifier.label }}
+          </label>
+          <div class="input-group input-group-sm">
+            {{ add_coauthor_form.identifier }}
+            <button type="submit" class="btn btn-primary px-3">Add</button>
+          </div>
+          <div class="form-text">Comma-separated to add multiple registered co-authors at once.</div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_scripts %}
