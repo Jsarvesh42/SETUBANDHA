@@ -28,7 +28,7 @@ class SubmissionCreateForm(forms.ModelForm):
     pdf_file = forms.FileField(
         label="Manuscript File (.pdf, .doc, .docx)",
         validators=[validate_pdf_file],
-        help_text="Upload a PDF (.pdf) or Word document (.docx, .doc) up to 25 MB.",
+        help_text="Upload a PDF (.pdf) or Word document (.docx, .doc).",
         widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf,.doc,.docx"}),
     )
     google_docs_url = forms.URLField(
@@ -64,7 +64,7 @@ class RevisionUploadForm(forms.Form):
     pdf_file = forms.FileField(
         label="Revised Manuscript (.pdf, .doc, .docx)",
         validators=[validate_pdf_file],
-        help_text="Upload a revised PDF (.pdf) or Word document (.docx, .doc) up to 25 MB.",
+        help_text="Upload a revised PDF (.pdf) or Word document (.docx, .doc).",
         widget=forms.FileInput(attrs={"class": "form-control", "accept": ".pdf,.doc,.docx"}),
     )
     google_docs_url = forms.URLField(

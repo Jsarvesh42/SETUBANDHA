@@ -9,6 +9,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from .backends import find_user_by_identifier
 from .forms import (
     AccountDetailsForm,
+    ForgotPasswordResetForm,
     OTPRequestForm,
     OTPVerifyForm,
     PasswordLoginForm,
@@ -25,6 +26,7 @@ from .utils import (
     is_valid_teacher_invite_token,
     send_email_change_otp,
     send_otp_email,
+    send_password_reset_otp_email,
     send_registration_otp_email,
 )
 
@@ -658,6 +660,111 @@ def add_teacher_view(request):
         "accounts/add_teacher.html",
         {"form": form, "teachers": teachers},
     )
+
+
+def forgot_password_request_view(request):
+    """Step 1 of Forgot Password: works for all active accounts (Student, Teacher, Coordinator)."""
+    if request.user.is_authenticated:
+        return redirect("accounts:change_password")
+
+    form = OTPRequestForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        identifier = form.cleaned_data["identifier"]
+        user = find_user_by_identifier(identifier)
+        if not user or not user.is_active:
+            messages.error(
+                request,
+                "No active account found for that Enrollment ID or Email address.",
+            )
+        else:
+            allowed, wait_sec = EmailOTP.can_send_new(user)
+            if not allowed:
+                messages.warning(
+                    request,
+                    f"An OTP was just sent. Please wait {wait_sec} seconds before requesting another.",
+                )
+            else:
+                _, code = EmailOTP.generate_for_user(user)
+                try:
+                    send_password_reset_otp_email(user, code)
+                except Exception as exc:
+                    messages.error(request, f"Could not send password reset OTP email: {exc}")
+                    return render(request, "accounts/forgot_password.html", {"form": form})
+                request.session["pw_reset_user_id"] = user.id
+                messages.success(
+                    request,
+                    f"A 6-digit password reset OTP has been sent to {user.email}.",
+                )
+                return redirect("accounts:forgot_password_verify")
+
+    return render(request, "accounts/forgot_password.html", {"form": form})
+
+
+def forgot_password_verify_view(request):
+    """Step 2 of Forgot Password: verify 6-digit OTP and set a new password."""
+    if request.user.is_authenticated:
+        return redirect("accounts:change_password")
+
+    user_id = request.session.get("pw_reset_user_id")
+    if not user_id:
+        messages.info(request, "Please enter your email or Enrollment ID to request a password reset OTP.")
+        return redirect("accounts:forgot_password")
+
+    user = User.objects.filter(pk=user_id, is_active=True).first()
+    if not user:
+        request.session.pop("pw_reset_user_id", None)
+        return redirect("accounts:forgot_password")
+
+    form = ForgotPasswordResetForm(user, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        otp_code = form.cleaned_data["otp_code"]
+        latest_otp = EmailOTP.objects.filter(user=user, is_used=False).first()
+        if not latest_otp:
+            messages.error(request, "No active OTP found. Please request a new one.")
+            return redirect("accounts:forgot_password")
+
+        ok, err = latest_otp.verify(otp_code)
+        if not ok:
+            form.add_error("otp_code", err)
+        else:
+            user.set_password(form.cleaned_data["new_password1"])
+            user.must_set_password = False
+            user.save(update_fields=["password", "must_set_password"])
+            request.session.pop("pw_reset_user_id", None)
+            messages.success(
+                request,
+                "Your password has been reset. You can now sign in with your new password.",
+            )
+            return redirect("accounts:login")
+
+    return render(
+        request,
+        "accounts/forgot_password_verify.html",
+        {"form": form, "target_email": user.email},
+    )
+
+
+def forgot_password_resend_view(request):
+    if request.method != "POST":
+        return redirect("accounts:forgot_password_verify")
+
+    user_id = request.session.get("pw_reset_user_id")
+    user = User.objects.filter(pk=user_id, is_active=True).first() if user_id else None
+    if not user:
+        return redirect("accounts:forgot_password")
+
+    allowed, wait_sec = EmailOTP.can_send_new(user)
+    if not allowed:
+        messages.warning(request, f"Please wait {wait_sec} seconds before requesting a new OTP.")
+    else:
+        _, code = EmailOTP.generate_for_user(user)
+        try:
+            send_password_reset_otp_email(user, code)
+            messages.success(request, f"A new 6-digit password reset OTP has been sent to {user.email}.")
+        except Exception as exc:
+            messages.error(request, f"Could not send password reset OTP email: {exc}")
+
+    return redirect("accounts:forgot_password_verify")
 
 
 def csrf_failure_view(request, reason=""):

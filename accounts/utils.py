@@ -91,6 +91,27 @@ def send_email_change_otp(user, new_email, otp_code):
     )
 
 
+def send_password_reset_otp_email(user, otp_code):
+    """Send a 6-digit password reset OTP to any account's registered email address."""
+    subject = "Setubandha IKS Journal Portal — Password Reset OTP"
+    message = (
+        f"Namaste {user.full_name},\n\n"
+        f"We received a request to reset the password for your Setubandha IKS Journal Review Portal account.\n"
+        f"Your 6-digit password reset OTP is:\n\n"
+        f"    {otp_code}\n\n"
+        f"Enter this code on the password reset page within 10 minutes to choose a new password.\n"
+        f"If you did not request a password reset, you can safely ignore this email.\n\n"
+        f"Central Sanskrit University — Setubandha Integrated M.Sc.–Ph.D. (IKS)"
+    )
+    send_mail(
+        subject=subject,
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )
+
+
 def _pick_field(row_lower, candidates):
     for key in candidates:
         if key in row_lower and row_lower[key]:

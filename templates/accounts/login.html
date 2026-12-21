@@ -40,9 +40,14 @@
               {{ pw_form.identifier }}
             </div>
             <div class="mb-3">
-              <label class="form-label small fw-semibold" for="{{ pw_form.password.id_for_label }}">
-                {{ pw_form.password.label }}
-              </label>
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <label class="form-label small fw-semibold mb-0" for="{{ pw_form.password.id_for_label }}">
+                  {{ pw_form.password.label }}
+                </label>
+                <a href="{% url 'accounts:forgot_password' %}" class="small text-decoration-none">
+                  Forgot password?
+                </a>
+              </div>
               {{ pw_form.password }}
             </div>
             <button type="submit" class="btn btn-primary w-100 py-2 fw-medium">

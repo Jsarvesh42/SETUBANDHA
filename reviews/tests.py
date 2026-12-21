@@ -1344,3 +1344,13 @@ class ReviewWorkflowTests(TestCase):
             self.assertEqual(str(annots[0].get("/T")), "Dr. Kavita Sharma")
             self.assertIn("Extracted from previous review", str(annots[0].get("/Contents")))
             self.assertIn("Prof. Nair", str(annots[0].get("/Contents")))
+
+    def test_pdf_validator_allows_files_larger_than_25mb(self):
+        from reviews.models import validate_pdf_file
+
+        class FakeLargePDF(io.BytesIO):
+            name = "large_grantha.pdf"
+            size = 40 * 1024 * 1024  # 40 MB
+
+        # Must not raise ValidationError for size > 25 MB
+        validate_pdf_file(FakeLargePDF(b"%PDF-1.7\n%large-manuscript\n%%EOF"))

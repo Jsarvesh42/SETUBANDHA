@@ -10,13 +10,10 @@ OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 def validate_pdf_file(value):
-    """Ensure uploaded manuscript is a valid PDF, DOC, or DOCX (extension, magic bytes, <= 25 MB)."""
+    """Ensure uploaded manuscript is a valid PDF, DOC, or DOCX (extension and magic bytes)."""
     ext = os.path.splitext(value.name)[1].lower()
     if ext not in ALLOWED_MANUSCRIPT_EXTENSIONS:
         raise ValidationError("Only PDF (.pdf), Word (.docx), and legacy Word (.doc) files are accepted.")
-    max_bytes = 25 * 1024 * 1024
-    if value.size > max_bytes:
-        raise ValidationError("File size must not exceed 25 MB.")
     if hasattr(value, "read"):
         pos = value.tell() if hasattr(value, "tell") else 0
         header = value.read(8)

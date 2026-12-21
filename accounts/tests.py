@@ -562,3 +562,79 @@ class AccountsFlowTests(TestCase):
             silent_backend = WebhookEmailBackend(fail_silently=True)
             with patch("urllib.request.OpenerDirector.open", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
                 self.assertEqual(silent_backend.send_messages([msg]), 0)
+
+    def test_forgot_password_otp_reset_for_all_roles(self):
+        users = [
+            User.objects.create_user(
+                email="fp_stu@sanskrit.ac.in",
+                enrollment_id="CSU2026999",
+                full_name="Forgot Student",
+                role=User.Role.STUDENT,
+                password="OldPassword#123",
+                must_set_password=False,
+            ),
+            User.objects.create_user(
+                email="fp_teacher@sanskrit.ac.in",
+                full_name="Forgot Teacher",
+                role=User.Role.TEACHER,
+                password="OldPassword#123",
+                must_set_password=False,
+            ),
+            User.objects.create_user(
+                email="fp_admin@sanskrit.ac.in",
+                full_name="Forgot Admin",
+                role=User.Role.COORDINATOR,
+                password="OldPassword#123",
+                must_set_password=False,
+            ),
+        ]
+
+        # Login page shows Forgot password? link
+        login_page = self.client.get(reverse("accounts:login"))
+        self.assertContains(login_page, reverse("accounts:forgot_password"))
+        self.assertContains(login_page, "Forgot password?")
+
+        for idx, (user, identifier) in enumerate(
+            [(users[0], "CSU2026999"), (users[1], "fp_teacher@sanskrit.ac.in"), (users[2], "fp_admin@sanskrit.ac.in")]
+        ):
+            mail.outbox.clear()
+            req_resp = self.client.post(reverse("accounts:forgot_password"), {"identifier": identifier})
+            self.assertRedirects(req_resp, reverse("accounts:forgot_password_verify"))
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[0].to, [user.email])
+            otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+            # Wrong OTP rejected
+            wrong = "000000" if otp_code != "000000" else "111111"
+            bad = self.client.post(
+                reverse("accounts:forgot_password_verify"),
+                {
+                    "otp_code": wrong,
+                    "new_password1": f"NewStrongPass#{idx}99",
+                    "new_password2": f"NewStrongPass#{idx}99",
+                },
+            )
+            self.assertEqual(bad.status_code, 200)
+            self.assertContains(bad, "Invalid OTP code")
+
+            # Correct OTP resets password
+            new_pw = f"NewStrongPass#{idx}99"
+            ok = self.client.post(
+                reverse("accounts:forgot_password_verify"),
+                {
+                    "otp_code": otp_code,
+                    "new_password1": new_pw,
+                    "new_password2": new_pw,
+                },
+            )
+            self.assertRedirects(ok, reverse("accounts:login"))
+            user.refresh_from_db()
+            self.assertTrue(user.check_password(new_pw))
+
+            # Can log in immediately with the new password
+            login_resp = self.client.post(
+                reverse("accounts:login"),
+                {"identifier": identifier, "password": new_pw},
+            )
+            self.assertRedirects(login_resp, reverse("reviews:dashboard"))
+            self.client.logout()

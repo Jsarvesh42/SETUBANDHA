@@ -56,6 +56,47 @@ class StyledPasswordChangeForm(PasswordChangeForm):
             field.widget.attrs["class"] = "form-control"
 
 
+class ForgotPasswordResetForm(forms.Form):
+    otp_code = forms.CharField(
+        label="6-Digit Email OTP",
+        max_length=6,
+        min_length=6,
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control text-center fs-4 tracking-widest",
+                "placeholder": "000000",
+                "autocomplete": "one-time-code",
+            }
+        ),
+    )
+    new_password1 = forms.CharField(
+        label="New Password",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Create a new password"}),
+    )
+    new_password2 = forms.CharField(
+        label="Confirm New Password",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Re-enter new password"}),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_new_password1(self):
+        pw1 = self.cleaned_data.get("new_password1", "")
+        if pw1:
+            validate_password(pw1, user=self.user)
+        return pw1
+
+    def clean(self):
+        cleaned = super().clean()
+        pw1 = cleaned.get("new_password1")
+        pw2 = cleaned.get("new_password2")
+        if pw1 and pw2 and pw1 != pw2:
+            self.add_error("new_password2", "Passwords do not match.")
+        return cleaned
+
+
 class StudentCSVImportForm(forms.Form):
     csv_file = forms.FileField(
         label="Google Sheet CSV Export (.csv)",
