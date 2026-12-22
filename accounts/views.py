@@ -684,10 +684,12 @@ def forgot_password_request_view(request):
                     f"An OTP was just sent. Please wait {wait_sec} seconds before requesting another.",
                 )
             else:
-                _, code = EmailOTP.generate_for_user(user)
+                otp, code = EmailOTP.generate_for_user(user)
                 try:
                     send_password_reset_otp_email(user, code)
                 except Exception as exc:
+                    otp.is_used = True
+                    otp.save(update_fields=["is_used"])
                     messages.error(request, f"Could not send password reset OTP email: {exc}")
                     return render(request, "accounts/forgot_password.html", {"form": form})
                 request.session["pw_reset_user_id"] = user.id
@@ -757,11 +759,13 @@ def forgot_password_resend_view(request):
     if not allowed:
         messages.warning(request, f"Please wait {wait_sec} seconds before requesting a new OTP.")
     else:
-        _, code = EmailOTP.generate_for_user(user)
+        otp, code = EmailOTP.generate_for_user(user)
         try:
             send_password_reset_otp_email(user, code)
             messages.success(request, f"A new 6-digit password reset OTP has been sent to {user.email}.")
         except Exception as exc:
+            otp.is_used = True
+            otp.save(update_fields=["is_used"])
             messages.error(request, f"Could not send password reset OTP email: {exc}")
 
     return redirect("accounts:forgot_password_verify")

@@ -563,6 +563,122 @@ class AccountsFlowTests(TestCase):
             with patch("urllib.request.OpenerDirector.open", return_value=FakeResp('{"ok": false, "error": "Unauthorized"}')):
                 self.assertEqual(silent_backend.send_messages([msg]), 0)
 
+    def test_brevo_email_backend_sends_json_and_handles_errors(self):
+        import io
+        import json
+        import urllib.error
+        from unittest.mock import patch
+
+        from django.core.mail import EmailMessage, EmailMultiAlternatives
+        from django.test import override_settings
+
+        from accounts.email_backends import BrevoEmailBackend
+
+        captured = {}
+
+        class FakeResp:
+            def __init__(self, body, status=201):
+                self._body = body.encode("utf-8")
+                self.status = status
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=20):
+            captured["url"] = req.full_url
+            captured["method"] = req.get_method()
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            return FakeResp('{"messageId": "<msg-123@smtp-relay.brevo.com>"}', status=201)
+
+        with override_settings(
+            BREVO_API_KEY="xkeysib-test-key",
+            BREVO_API_URL="https://api.brevo.com/v3/smtp/email",
+            BREVO_SENDER_EMAIL="",
+            DEFAULT_FROM_EMAIL="Setubandha Journal <setubandharesearch@gmail.com>",
+        ):
+            backend = BrevoEmailBackend(fail_silently=False)
+            msg = EmailMessage(
+                subject="Test Brevo OTP",
+                body="Your OTP is 654321",
+                to=["Scholar One <scholar@example.com>"],
+            )
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                sent = backend.send_messages([msg])
+
+            self.assertEqual(sent, 1)
+            self.assertEqual(captured["url"], "https://api.brevo.com/v3/smtp/email")
+            self.assertEqual(captured["method"], "POST")
+            self.assertEqual(captured["headers"]["api-key"], "xkeysib-test-key")
+            self.assertEqual(
+                captured["payload"]["sender"],
+                {"name": "Setubandha Journal", "email": "setubandharesearch@gmail.com"},
+            )
+            self.assertEqual(
+                captured["payload"]["to"],
+                [{"email": "scholar@example.com", "name": "Scholar One"}],
+            )
+            self.assertEqual(captured["payload"]["subject"], "Test Brevo OTP")
+            self.assertEqual(captured["payload"]["textContent"], "Your OTP is 654321")
+
+            # EmailMultiAlternatives with HTML alternative, reply_to, cc, and BREVO_SENDER_EMAIL override
+            with override_settings(BREVO_SENDER_EMAIL="Editorial Desk <verified@sanskrit.ac.in>"):
+                rich_msg = EmailMultiAlternatives(
+                    subject="HTML Test",
+                    body="Plain body",
+                    to=["student@example.com"],
+                    cc=["advisor@example.com"],
+                    reply_to=["Reply Person <reply@example.com>"],
+                )
+                rich_msg.attach_alternative("<p>HTML body</p>", "text/html")
+                with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    sent = backend.send_messages([rich_msg])
+
+                self.assertEqual(sent, 1)
+                self.assertEqual(
+                    captured["payload"]["sender"],
+                    {"name": "Editorial Desk", "email": "verified@sanskrit.ac.in"},
+                )
+                self.assertEqual(captured["payload"]["cc"], [{"email": "advisor@example.com"}])
+                self.assertEqual(
+                    captured["payload"]["replyTo"],
+                    {"email": "reply@example.com", "name": "Reply Person"},
+                )
+                self.assertEqual(captured["payload"]["textContent"], "Plain body")
+                self.assertEqual(captured["payload"]["htmlContent"], "<p>HTML body</p>")
+
+            # HTTPError with JSON error payload surfaces HTTP status and message
+            def fake_http_error(req, timeout=20):
+                raise urllib.error.HTTPError(
+                    url=req.full_url,
+                    code=401,
+                    msg="Unauthorized",
+                    hdrs={},
+                    fp=io.BytesIO(b'{"code": "unauthorized", "message": "Key not found"}'),
+                )
+
+            with patch("urllib.request.urlopen", side_effect=fake_http_error):
+                with self.assertRaises(RuntimeError) as ctx:
+                    backend.send_messages([msg])
+                self.assertIn("Brevo API HTTP 401", str(ctx.exception))
+                self.assertIn("Key not found", str(ctx.exception))
+
+            silent_backend = BrevoEmailBackend(fail_silently=True)
+            with patch("urllib.request.urlopen", side_effect=fake_http_error):
+                self.assertEqual(silent_backend.send_messages([msg]), 0)
+
+        # Missing BREVO_API_KEY raises when fail_silently=False and returns 0 when True
+        with override_settings(BREVO_API_KEY=""):
+            with self.assertRaises(RuntimeError):
+                BrevoEmailBackend(fail_silently=False).send_messages([msg])
+            self.assertEqual(BrevoEmailBackend(fail_silently=True).send_messages([msg]), 0)
+
     def test_forgot_password_otp_reset_for_all_roles(self):
         users = [
             User.objects.create_user(

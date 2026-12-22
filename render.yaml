@@ -16,7 +16,10 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
-      # HTTPS Email Webhook (Google Apps Script — works on Render Free tier where SMTP ports are blocked)
+      # Brevo Transactional Email API over HTTPS (recommended on Render Free tier — 300 emails/day free)
+      - key: BREVO_API_KEY
+        sync: false
+      # HTTPS Google Apps Script Webhook (fallback email & Google Drive archiving via DRIVE_WEBHOOK_URL)
       - key: EMAIL_WEBHOOK_URL
         sync: false
       - key: EMAIL_WEBHOOK_SECRET

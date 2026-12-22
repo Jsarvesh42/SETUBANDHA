@@ -274,11 +274,15 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 TEACHER_INVITE_TOKEN = os.environ.get("TEACHER_INVITE_TOKEN", "").strip()
 
 # Email Configuration:
-# 1. HTTPS Webhook (Google Apps Script — recommended for Render Free tier where SMTP ports are blocked)
-# 2. SMTP (Gmail / custom SMTP for local dev or paid hosts)
-# 3. Console output locally if neither is configured
+# 1. Brevo Transactional API over HTTPS (recommended for Render Free tier — 300 emails/day free)
+# 2. HTTPS Webhook (Google Apps Script — also reused for Google Drive archiving)
+# 3. SMTP (Gmail / custom SMTP for local dev or paid hosts)
+# 4. Console output locally if none is configured
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Setubandha Journal <noreply@sanskrit.ac.in>")
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
+BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+BREVO_API_URL = os.environ.get("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip()
+BREVO_SENDER_EMAIL = os.environ.get("BREVO_SENDER_EMAIL", "").strip()
 EMAIL_WEBHOOK_URL = os.environ.get("EMAIL_WEBHOOK_URL", "").strip()
 EMAIL_WEBHOOK_SECRET = os.environ.get("EMAIL_WEBHOOK_SECRET", "").strip()
 # Google Drive Archive Webhook (reuses the same Google Apps Script URL/Secret by default)
@@ -287,7 +291,9 @@ DRIVE_WEBHOOK_SECRET = os.environ.get("DRIVE_WEBHOOK_SECRET", "").strip() or EMA
 DRIVE_ARCHIVE_ROOT_FOLDER = os.environ.get("DRIVE_ARCHIVE_ROOT_FOLDER", "Setubandha Approved Papers").strip()
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
 
-if EMAIL_WEBHOOK_URL and not _IS_TESTING:
+if BREVO_API_KEY and not _IS_TESTING:
+    EMAIL_BACKEND = "accounts.email_backends.BrevoEmailBackend"
+elif EMAIL_WEBHOOK_URL and not _IS_TESTING:
     EMAIL_BACKEND = "accounts.email_backends.WebhookEmailBackend"
 elif EMAIL_HOST:
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
