@@ -68,7 +68,7 @@ def _can_view_submission(user, submission):
 def _maybe_notify_student_of_comment_update(request, submission, version, is_internal):
     """
     If a reviewer/admin adds public comments/highlights after Needs Revision is already active,
-    notify the scholar (throttled to at most once every 10 minutes per submission to avoid spam).
+    notify the scholar (throttled to at most once every 60 minutes per submission to avoid spam).
     """
     if is_internal:
         return
@@ -76,7 +76,7 @@ def _maybe_notify_student_of_comment_update(request, submission, version, is_int
         return
     if submission.status != Submission.Status.REVISIONS_REQUESTED:
         return
-    cutoff = timezone.now() - timedelta(minutes=10)
+    cutoff = timezone.now() - timedelta(minutes=60)
     recently_sent = ActivityLog.objects.filter(
         submission=submission,
         action="Notified Scholar of Updated Comments",

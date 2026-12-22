@@ -11,6 +11,8 @@ from .models import PortalNotification
 
 logger = logging.getLogger(__name__)
 
+_EMAIL_FOOTER = "\nRegards,\nCentral Sanskrit University — Setubandha IKS Journal Portal\n"
+
 
 def _build_url(path, request=None):
     if request is not None:
@@ -94,6 +96,7 @@ def notify_paper_submitted(submission, version, request=None):
             f"IKS Domain: {submission.iks_domain or 'N/A'}\n\n"
             f"Open submission to review directly:\n{detail_url}\n\n"
             f"Or assign a reviewer:\n{assign_url}\n"
+            f"{_EMAIL_FOOTER}"
         ),
         recipients=[c.email for c in coordinators],
     )
@@ -120,6 +123,7 @@ def notify_teacher_assigned(submission, teachers, request=None):
                 f"Scholar: {submission.student.full_name} ({submission.student.enrollment_id or submission.student.email})\n"
                 f"IKS Domain: {submission.iks_domain or 'N/A'}\n\n"
                 f"Open the document to highlight, comment, and submit your decision:\n{detail_url}\n"
+                f"{_EMAIL_FOOTER}"
             ),
             recipients=[teacher.email],
         )
@@ -135,6 +139,8 @@ def notify_teacher_assigned(submission, teachers, request=None):
 
 def notify_student_upload_confirmed(submission, version, request=None):
     """Email confirmation only — intentionally does NOT create a dashboard popup alert."""
+    if not getattr(settings, "EMAIL_SEND_UPLOAD_CONFIRMATIONS", False):
+        return
     detail_url = _build_url(
         f"{reverse('reviews:submission_detail', args=[submission.pk])}?v={version.version_number}&as=student",
         request,
@@ -149,6 +155,7 @@ def notify_student_upload_confirmed(submission, version, request=None):
             f"This is to confirm that your {kind} for your {submission.get_submission_type_display()} "
             f"'{submission.title}' (v{version.version_number}) has been successfully uploaded and recorded.\n\n"
             f"View your submission and track review progress:\n{detail_url}\n"
+            f"{_EMAIL_FOOTER}"
         ),
         recipients=[a.email for a in authors],
     )
@@ -169,6 +176,7 @@ def notify_coauthor_added(submission, added_coauthors, added_by, request=None):
                 f"{added_by.full_name} has added you as a co-author on the "
                 f"{submission.get_submission_type_display()} '{submission.title}'.\n\n"
                 f"This paper is now accessible from your Student Dashboard:\n{detail_url}\n"
+                f"{_EMAIL_FOOTER}"
             ),
             recipients=[co.email],
         )
@@ -196,14 +204,13 @@ def notify_paper_approved(submission, version=None, request=None):
     authors = _active_authors(submission)
     greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
     _safe_send(
-        subject=f"[Setubandha Journal] Congratulations! Approved: {submission.title}",
+        subject=f"[Setubandha Journal] Submission Approved: {submission.title}",
         message=(
             f"Namaste {greeting},\n\n"
-            f"Congratulations! We are pleased to inform you that your {submission.get_submission_type_display()} "
+            f"We are pleased to inform you that your {submission.get_submission_type_display()} "
             f"'{submission.title}'{ver_label} has been approved.\n\n"
-            f"You can view your approved submission and comments here:\n{detail_url}\n\n"
-            f"Warm regards,\n"
-            f"Central Sanskrit University — Setubandha IKS Journal Portal\n"
+            f"You can view your approved submission and comments here:\n{detail_url}\n"
+            f"{_EMAIL_FOOTER}"
         ),
         recipients=[a.email for a in authors],
     )
@@ -239,6 +246,7 @@ def notify_coordinator_reviewer_decision(
             f"Decision: {feedback.get_recommendation_display()}\n"
             f"Reviewer Tally: {tally}\n\n"
             f"Open the submission to review feedback and issue the final decision:\n{detail_url}\n"
+            f"{_EMAIL_FOOTER}"
         ),
         recipients=[c.email for c in coordinators],
     )
@@ -281,6 +289,7 @@ def notify_review_submitted(submission, feedback, request=None):
             f"Decision: {feedback.get_recommendation_display()}\n"
             f"Current Status: {submission.get_status_display()}\n\n"
             f"{next_action}"
+            f"{_EMAIL_FOOTER}"
         ),
         recipients=[a.email for a in authors],
     )
@@ -314,6 +323,7 @@ def notify_revision_uploaded(submission, version, request=None):
                 f"for '{submission.title}'.\n"
                 f"{response_block}\n"
                 f"Open v{version.version_number} to review the revised document and submit your decision:\n{teacher_url}\n"
+                f"{_EMAIL_FOOTER}"
             ),
             recipients=[t.email for t in teachers],
         )
@@ -338,6 +348,7 @@ def notify_revision_uploaded(submission, version, request=None):
                 f"for '{submission.title}'.\n"
                 f"{response_block}\n"
                 f"Open v{version.version_number} to track or review the revision:\n{coord_url}\n"
+                f"{_EMAIL_FOOTER}"
             ),
             recipients=[c.email for c in coord_only],
         )
@@ -363,17 +374,19 @@ def notify_student_comments_updated(submission, version, request=None):
     revise_url = _build_url(f"{reverse('reviews:upload_revision', args=[submission.pk])}?as=student", request)
     authors = _active_authors(submission)
     greeting = authors[0].full_name if len(authors) == 1 else "Scholars"
-    _safe_send(
-        subject=f"[Setubandha Journal] Updated Comments on v{ver_num}: {submission.title}",
-        message=(
-            f"Namaste {greeting},\n\n"
-            f"Additional highlights or comments have been added to version v{ver_num} "
-            f"of your {submission.get_submission_type_display()} '{submission.title}'.\n\n"
-            f"View the updated feedback:\n{detail_url}\n\n"
-            f"Upload your revised version when ready:\n{revise_url}\n"
-        ),
-        recipients=[a.email for a in authors],
-    )
+    if getattr(settings, "EMAIL_SEND_COMMENT_UPDATE_EMAILS", False):
+        _safe_send(
+            subject=f"[Setubandha Journal] Updated Comments on v{ver_num}: {submission.title}",
+            message=(
+                f"Namaste {greeting},\n\n"
+                f"Additional highlights or comments have been added to version v{ver_num} "
+                f"of your {submission.get_submission_type_display()} '{submission.title}'.\n\n"
+                f"View the updated feedback:\n{detail_url}\n\n"
+                f"Upload your revised version when ready:\n{revise_url}\n"
+                f"{_EMAIL_FOOTER}"
+            ),
+            recipients=[a.email for a in authors],
+        )
     _create_portal_alerts(
         authors,
         title=f"Updated Comments on v{ver_num}",

@@ -456,13 +456,13 @@ class ReviewWorkflowTests(TestCase):
             self.assertRedirects(resp, reverse("reviews:submission_detail", args=[sub.pk]))
             self.assertEqual(sub.submission_type, Submission.SubmissionType.GRANTHA)
 
-            # Coordinator received submission email notification AND student received upload confirmation email
+            # Coordinator received submission email notification; redundant student upload confirmation email is off by default
             self.assertTrue(any(self.coordinator.email in m.to for m in mail.outbox))
             self.assertTrue(any("Grantha" in m.subject for m in mail.outbox))
             self.assertTrue(any(reverse("reviews:submission_detail", args=[sub.pk]) in m.body for m in mail.outbox))
             self.assertTrue(any(reverse("reviews:assign_reviewers", args=[sub.pk]) in m.body for m in mail.outbox))
-            self.assertTrue(
-                any(self.student.email in m.to and "Upload Confirmed (v1)" in m.subject for m in mail.outbox)
+            self.assertFalse(
+                any(self.student.email in m.to and "Upload Confirmed" in m.subject for m in mail.outbox)
             )
 
             # Coordinator dashboard shows Unassigned + Grantha badge, filters by type, and has no Submit/Revise buttons
@@ -597,8 +597,8 @@ class ReviewWorkflowTests(TestCase):
             self.assertTrue(
                 any(self.coordinator.email in m.to and "?v=2&as=coordinator" in m.body for m in mail.outbox)
             )
-            self.assertTrue(
-                any(self.student.email in m.to and "Upload Confirmed (v2)" in m.subject for m in mail.outbox)
+            self.assertFalse(
+                any(self.student.email in m.to and "Upload Confirmed" in m.subject for m in mail.outbox)
             )
             # Assigned teacher sees Pending v2 in their Needs Action queue and can submit a fresh v2 decision
             self.client.force_login(self.teacher)
@@ -611,7 +611,7 @@ class ReviewWorkflowTests(TestCase):
             )
             self.assertEqual(ReviewFeedback.objects.filter(submission=sub, reviewer=self.teacher).count(), 2)
 
-            # Coordinator approves submission -> student receives Congratulations approval email
+            # Coordinator approves submission -> student receives neutral Submission Approved email
             mail.outbox.clear()
             self.client.force_login(self.coordinator)
             self.client.post(
@@ -623,8 +623,9 @@ class ReviewWorkflowTests(TestCase):
             self.assertTrue(
                 any(
                     self.student.email in m.to
-                    and "Congratulations" in m.subject
-                    and "Congratulations" in m.body
+                    and "Submission Approved" in m.subject
+                    and "Congratulations" not in m.subject
+                    and "Congratulations" not in m.body
                     and "approved" in m.body.lower()
                     for m in mail.outbox
                 )
@@ -815,9 +816,29 @@ class ReviewWorkflowTests(TestCase):
                 ),
                 content_type="application/json",
             )
+            self.assertEqual(len(mail.outbox), 0)
+            self.assertTrue(
+                PortalNotification.objects.filter(
+                    recipient=self.student,
+                    title="Updated Comments on v1",
+                ).exists()
+            )
+
+            # Opt-in env toggles still send upload confirmation and comment-update emails when enabled
+            from .notifications import notify_student_comments_updated, notify_student_upload_confirmed
+
+            with override_settings(EMAIL_SEND_COMMENT_UPDATE_EMAILS=True):
+                notify_student_comments_updated(sub, v1)
             self.assertEqual(len(mail.outbox), 1)
             self.assertEqual(mail.outbox[0].to, [self.student.email])
             self.assertIn("Updated Comments", mail.outbox[0].subject)
+
+            mail.outbox.clear()
+            with override_settings(EMAIL_SEND_UPLOAD_CONFIRMATIONS=True):
+                notify_student_upload_confirmed(sub, v1)
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[0].to, [self.student.email])
+            self.assertIn("Upload Confirmed (v1)", mail.outbox[0].subject)
 
             # Student immediately sees the newly added comments on the revision upload screen too
             self.client.force_login(self.student)
@@ -1462,15 +1483,15 @@ class ReviewWorkflowTests(TestCase):
             self.client.force_login(coauthor2)
             self.assertContains(self.client.get(reverse("reviews:dashboard")), "Joint Nyaya Paper")
 
-            # 4. Coordinator approves -> primary author AND co-authors get Congratulations email + popup
+            # 4. Coordinator approves -> primary author AND co-authors get neutral Submission Approved email + popup
             mail.outbox.clear()
             self.client.force_login(self.coordinator)
             self.client.post(
                 reverse("reviews:submit_review", args=[sub.pk]),
                 {"recommendation": ReviewFeedback.Recommendation.APPROVE},
             )
-            self.assertTrue(any(coauthor1.email in m.to and "Congratulations" in m.subject for m in mail.outbox))
-            self.assertTrue(any(coauthor2.email in m.to and "Congratulations" in m.subject for m in mail.outbox))
+            self.assertTrue(any(coauthor1.email in m.to and "Submission Approved" in m.subject for m in mail.outbox))
+            self.assertTrue(any(coauthor2.email in m.to and "Submission Approved" in m.subject for m in mail.outbox))
             self.client.force_login(coauthor1)
             self.assertContains(self.client.get(reverse("reviews:dashboard")), "Congratulations! Submission Approved")
 

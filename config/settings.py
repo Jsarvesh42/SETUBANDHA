@@ -280,6 +280,8 @@ TEACHER_INVITE_TOKEN = os.environ.get("TEACHER_INVITE_TOKEN", "").strip()
 # 4. Console output locally if none is configured
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Setubandha Journal <noreply@sanskrit.ac.in>")
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
+EMAIL_SEND_UPLOAD_CONFIRMATIONS = os.environ.get("EMAIL_SEND_UPLOAD_CONFIRMATIONS", "False").lower() in ("1", "true", "yes")
+EMAIL_SEND_COMMENT_UPDATE_EMAILS = os.environ.get("EMAIL_SEND_COMMENT_UPDATE_EMAILS", "False").lower() in ("1", "true", "yes")
 BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
 BREVO_API_URL = os.environ.get("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip()
 BREVO_SENDER_EMAIL = os.environ.get("BREVO_SENDER_EMAIL", "").strip()
