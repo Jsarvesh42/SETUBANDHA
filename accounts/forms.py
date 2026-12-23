@@ -292,3 +292,38 @@ class AccountDetailsForm(forms.Form):
         if User.objects.filter(enrollment_id__iexact=eid).exclude(pk=self.user.pk).exists():
             raise forms.ValidationError("This Enrollment ID is already registered to another scholar.")
         return eid
+
+
+class DeleteStudentAccountForm(forms.Form):
+    password = forms.CharField(
+        label="Current Password",
+        required=True,
+        widget=forms.PasswordInput(
+            attrs={"class": "form-control", "placeholder": "Enter your current password to confirm"}
+        ),
+    )
+    confirm_text = forms.CharField(
+        label="Type DELETE to confirm",
+        required=True,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "DELETE"}),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+        if user.has_usable_password():
+            self.fields.pop("confirm_text", None)
+        else:
+            self.fields.pop("password", None)
+
+    def clean_password(self):
+        pw = self.cleaned_data.get("password") or ""
+        if not self.user.check_password(pw):
+            raise forms.ValidationError("Incorrect password. Please try again.")
+        return pw
+
+    def clean_confirm_text(self):
+        val = (self.cleaned_data.get("confirm_text") or "").strip()
+        if val.upper() != "DELETE":
+            raise forms.ValidationError("Please type DELETE to confirm account deletion.")
+        return val

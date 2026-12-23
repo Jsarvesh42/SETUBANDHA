@@ -754,3 +754,94 @@ class AccountsFlowTests(TestCase):
             )
             self.assertRedirects(login_resp, reverse("reviews:dashboard"))
             self.client.logout()
+
+    def test_student_self_delete_account_and_role_restrictions(self):
+        import os
+        import shutil
+        import tempfile
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        from reviews.models import Submission, SubmissionVersion
+
+        media_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_dir, ignore_errors=True)
+
+        with override_settings(MEDIA_ROOT=media_dir):
+            student = User.objects.create_user(
+                email="del_stu@sanskrit.ac.in",
+                full_name="Delete Me Scholar",
+                enrollment_id="CSU2026777",
+                role=User.Role.STUDENT,
+                password="Password#123",
+                must_set_password=False,
+            )
+            other_student = User.objects.create_user(
+                email="keep_stu@sanskrit.ac.in",
+                full_name="Keep Scholar",
+                enrollment_id="CSU2026778",
+                role=User.Role.STUDENT,
+                password="Password#123",
+                must_set_password=False,
+            )
+            teacher = User.objects.create_user(
+                email="no_del_tea@sanskrit.ac.in",
+                full_name="Prof. Keep",
+                role=User.Role.TEACHER,
+                password="Password#123",
+                must_set_password=False,
+            )
+            coordinator = User.objects.create_user(
+                email="no_del_adm@sanskrit.ac.in",
+                full_name="Admin Keep",
+                role=User.Role.COORDINATOR,
+                password="Password#123",
+                must_set_password=False,
+            )
+
+            # Owned submission with uploaded PDF file
+            owned_sub = Submission.objects.create(student=student, title="Owned Paper To Delete")
+            owned_ver = SubmissionVersion.objects.create(
+                submission=owned_sub,
+                version_number=1,
+                pdf_file=SimpleUploadedFile("owned.pdf", b"%PDF-1.4\n%owned\n%%EOF", content_type="application/pdf"),
+                uploaded_by=student,
+            )
+            owned_path = owned_ver.pdf_file.path
+            self.assertTrue(os.path.exists(owned_path))
+
+            # Another student's submission where `student` is a co-author (must survive)
+            shared_sub = Submission.objects.create(student=other_student, title="Shared Paper To Keep")
+            shared_sub.co_authors.add(student)
+
+            # Teacher and coordinator do NOT see Delete My Account and receive 403 on POST
+            for staff_user in (teacher, coordinator):
+                self.client.force_login(staff_user)
+                prof = self.client.get(reverse("accounts:profile"))
+                self.assertNotContains(prof, "Delete My Account")
+                deny = self.client.post(reverse("accounts:delete_account"), {"password": "Password#123"})
+                self.assertEqual(deny.status_code, 403)
+                self.assertTrue(User.objects.filter(pk=staff_user.pk).exists())
+
+            # Student sees Delete My Account, GET is 405, wrong password keeps account
+            self.client.force_login(student)
+            stu_prof = self.client.get(reverse("accounts:profile"))
+            self.assertContains(stu_prof, "Delete My Account")
+            self.assertEqual(self.client.get(reverse("accounts:delete_account")).status_code, 405)
+
+            bad = self.client.post(reverse("accounts:delete_account"), {"password": "WrongPassword#1"})
+            self.assertEqual(bad.status_code, 200)
+            self.assertContains(bad, "Incorrect password")
+            self.assertTrue(User.objects.filter(pk=student.pk).exists())
+
+            # Correct password deletes student, owned submission + file, logs out, and preserves shared paper
+            ok = self.client.post(reverse("accounts:delete_account"), {"password": "Password#123"})
+            self.assertRedirects(ok, reverse("accounts:login"))
+            self.assertFalse(ok.wsgi_request.user.is_authenticated)
+            self.assertFalse(User.objects.filter(pk=student.pk).exists())
+            self.assertFalse(Submission.objects.filter(pk=owned_sub.pk).exists())
+            self.assertFalse(os.path.exists(owned_path))
+            shared_sub.refresh_from_db()
+            self.assertEqual(shared_sub.co_authors.count(), 0)
+            self.assertTrue(User.objects.filter(pk=other_student.pk).exists())

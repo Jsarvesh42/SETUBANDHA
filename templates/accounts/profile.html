@@ -50,6 +50,40 @@
         </div>
       </form>
     </div>
+
+    {% if can_delete_account %}
+      <div class="card border-danger-subtle p-4 mt-4">
+        <h5 class="fw-bold text-danger mb-1">Delete Account</h5>
+        <p class="text-muted small mb-3">
+          Permanently delete your scholar account (<strong>{{ user.email }}</strong>).
+          {% if owned_submissions_count %}
+            This will also permanently delete the <strong>{{ owned_submissions_count }}</strong>
+            submission{{ owned_submissions_count|pluralize }} you created and their uploaded files.
+          {% endif %}
+          Papers created by other scholars where you are listed as a co-author will be kept, and your co-author link will simply be removed.
+          This action cannot be undone.
+        </p>
+
+        <form method="post"
+              action="{% url 'accounts:delete_account' %}"
+              data-confirm-title="Delete Account Permanently"
+              data-confirm="This will permanently delete your scholar account and all submissions you created. This action cannot be undone. Continue?"
+              data-confirm-btn="Delete Permanently"
+              data-confirm-danger="true">
+          {% csrf_token %}
+          {% for field in delete_form %}
+            <div class="mb-3">
+              <label class="form-label small fw-semibold" for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% if field.errors %}
+                <div class="text-danger small mt-1">{{ field.errors }}</div>
+              {% endif %}
+            </div>
+          {% endfor %}
+          <button type="submit" class="btn btn-outline-danger btn-sm">Delete My Account</button>
+        </form>
+      </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

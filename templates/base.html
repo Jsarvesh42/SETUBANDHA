@@ -259,6 +259,7 @@
       const titleEl = document.getElementById("confirmModalTitle");
       const bodyEl = document.getElementById("confirmModalBody");
       const proceedBtn = document.getElementById("confirmModalProceed");
+      const defaultProceedText = proceedBtn.textContent;
       let pendingForm = null;
 
       document.querySelectorAll("form[data-confirm]").forEach(function (form) {
@@ -273,6 +274,14 @@
           pendingForm = form;
           titleEl.textContent = form.dataset.confirmTitle || "Confirm Action";
           bodyEl.textContent = form.dataset.confirm;
+          proceedBtn.textContent = form.dataset.confirmBtn || defaultProceedText;
+          if (form.dataset.confirmDanger === "true") {
+            proceedBtn.classList.remove("btn-primary");
+            proceedBtn.classList.add("btn-danger");
+          } else {
+            proceedBtn.classList.remove("btn-danger");
+            proceedBtn.classList.add("btn-primary");
+          }
           modal.show();
         });
       });

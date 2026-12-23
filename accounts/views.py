@@ -5,10 +5,12 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_http_methods
 
 from .backends import find_user_by_identifier
 from .forms import (
     AccountDetailsForm,
+    DeleteStudentAccountForm,
     ForgotPasswordResetForm,
     OTPRequestForm,
     OTPVerifyForm,
@@ -34,6 +36,32 @@ from .utils import (
 def _require_coordinator(user):
     if not user.is_coordinator:
         raise PermissionDenied("Coordinator access required.")
+
+
+def _can_self_delete_account(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_student
+        and not user.is_coordinator
+        and not user.is_staff
+        and not user.is_superuser
+    )
+
+
+def _profile_context(request, form, delete_form=None):
+    can_delete = _can_self_delete_account(request.user)
+    return {
+        "form": form,
+        "pending_email": request.session.get("pending_email_change", ""),
+        "can_delete_account": can_delete,
+        "delete_form": (
+            delete_form
+            if delete_form is not None
+            else (DeleteStudentAccountForm(request.user) if can_delete else None)
+        ),
+        "owned_submissions_count": request.user.submissions.count() if can_delete else 0,
+    }
 
 
 def login_view(request):
@@ -512,7 +540,7 @@ def account_details_view(request):
                 otp.is_used = True
                 otp.save(update_fields=["is_used"])
                 messages.error(request, f"Could not send verification OTP to {new_email}: {exc}")
-                return render(request, "accounts/profile.html", {"form": form})
+                return render(request, "accounts/profile.html", _profile_context(request, form))
 
             request.session["pending_email_change"] = new_email
             if changed_fields:
@@ -533,8 +561,43 @@ def account_details_view(request):
     return render(
         request,
         "accounts/profile.html",
-        {"form": form, "pending_email": request.session.get("pending_email_change", "")},
+        _profile_context(request, form),
     )
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_account_view(request):
+    if not _can_self_delete_account(request.user):
+        raise PermissionDenied("Only student accounts can be deleted from Account Details.")
+
+    delete_form = DeleteStudentAccountForm(request.user, request.POST)
+    if not delete_form.is_valid():
+        return render(
+            request,
+            "accounts/profile.html",
+            _profile_context(request, AccountDetailsForm(request.user), delete_form=delete_form),
+        )
+
+    user = request.user
+    from reviews.models import SubmissionVersion
+
+    for ver in SubmissionVersion.objects.filter(submission__student=user):
+        if ver.pdf_file and ver.pdf_file.name:
+            try:
+                ver.pdf_file.delete(save=False)
+            except Exception:
+                pass
+        if ver.preview_pdf and ver.preview_pdf.name:
+            try:
+                ver.preview_pdf.delete(save=False)
+            except Exception:
+                pass
+
+    logout(request)
+    user.delete()
+    messages.success(request, "Your scholar account and any submissions you created have been permanently deleted.")
+    return redirect("accounts:login")
 
 
 @login_required

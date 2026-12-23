@@ -22,6 +22,7 @@ urlpatterns = [
     path("profile/", views.account_details_view, name="profile"),
     path("profile/verify-email/", views.verify_email_change_view, name="verify_email_change"),
     path("profile/resend-email-otp/", views.resend_email_change_otp_view, name="resend_email_change_otp"),
+    path("profile/delete/", views.delete_account_view, name="delete_account"),
     path("logout/", views.logout_view, name="logout"),
     path("import-students/", views.import_students_view, name="import_students"),
     path("add-teacher/", views.add_teacher_view, name="add_teacher"),
