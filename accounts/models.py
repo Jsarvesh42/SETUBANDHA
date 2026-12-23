@@ -47,6 +47,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     class Role(models.TextChoices):
         STUDENT = "student", "Scholar / Student"
+        TA = "ta", "TA"
         TEACHER = "teacher", "Teacher / Reviewer"
         COORDINATOR = "coordinator", "Coordinator / Admin"
 
@@ -90,6 +91,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def is_student(self):
         return self.role == self.Role.STUDENT
+
+    @property
+    def is_ta(self):
+        return self.role == self.Role.TA
 
     @property
     def is_teacher(self):

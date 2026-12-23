@@ -845,3 +845,175 @@ class AccountsFlowTests(TestCase):
             shared_sub.refresh_from_db()
             self.assertEqual(shared_sub.co_authors.count(), 0)
             self.assertTrue(User.objects.filter(pk=other_student.pk).exists())
+
+    def test_ta_invite_registration_all_papers_commenting_and_decision_restrictions(self):
+        import json
+        import shutil
+        import tempfile
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        from reviews.models import ReviewFeedback, Submission, SubmissionVersion
+
+        from .utils import get_ta_invite_token
+
+        mail.outbox.clear()
+        token = get_ta_invite_token()
+        invite_url = reverse("accounts:register_ta", args=[token])
+
+        # Invite URL is hidden from public login/register pages and invalid token returns 404
+        self.assertNotContains(self.client.get(reverse("accounts:login")), "ta-invite")
+        self.assertNotContains(self.client.get(reverse("accounts:register")), "ta-invite")
+        self.assertEqual(self.client.get(reverse("accounts:register_ta", args=["wrong-token"])).status_code, 404)
+
+        media_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_dir, ignore_errors=True)
+
+        with override_settings(MEDIA_ROOT=media_dir):
+            coord = User.objects.create_user(
+                email="coord_ta@sanskrit.ac.in",
+                full_name="Coord TA Test",
+                password="Password#123",
+                role=User.Role.COORDINATOR,
+                must_set_password=False,
+            )
+            stu1 = User.objects.create_user(
+                email="stu1_ta@sanskrit.ac.in",
+                full_name="Scholar One",
+                password="Password#123",
+                role=User.Role.STUDENT,
+                must_set_password=False,
+            )
+            stu2 = User.objects.create_user(
+                email="stu2_ta@sanskrit.ac.in",
+                full_name="Scholar Two",
+                password="Password#123",
+                role=User.Role.STUDENT,
+                must_set_password=False,
+            )
+
+            sub1 = Submission.objects.create(student=stu1, title="Active Paper One", status=Submission.Status.UNDER_REVIEW)
+            v1 = SubmissionVersion.objects.create(
+                submission=sub1,
+                version_number=1,
+                pdf_file=SimpleUploadedFile("s1.pdf", b"%PDF-1.4\n%s1\n%%EOF", content_type="application/pdf"),
+                uploaded_by=stu1,
+            )
+            sub2 = Submission.objects.create(student=stu2, title="Approved Paper Two", status=Submission.Status.APPROVED)
+            SubmissionVersion.objects.create(
+                submission=sub2,
+                version_number=1,
+                pdf_file=SimpleUploadedFile("s2.pdf", b"%PDF-1.4\n%s2\n%%EOF", content_type="application/pdf"),
+                uploaded_by=stu2,
+            )
+
+            # Coordinator sees Copy TA Invite Link + URL; Student does NOT
+            self.client.force_login(coord)
+            coord_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(coord_dash, "Copy TA Invite Link")
+            self.assertContains(coord_dash, invite_url)
+
+            self.client.force_login(stu1)
+            stu_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertNotContains(stu_dash, "Copy TA Invite Link")
+            self.assertNotContains(stu_dash, token)
+            self.client.post(reverse("accounts:logout"))
+
+            # TA registers via permanent invite URL and verifies OTP
+            resp = self.client.post(
+                invite_url,
+                {
+                    "full_name": "TA Helper",
+                    "email": "ta_helper@example.com",
+                    "department_or_domain": "Vyakarana",
+                    "password1": "Setubandha#2026",
+                    "password2": "Setubandha#2026",
+                },
+            )
+            self.assertRedirects(resp, reverse("accounts:register_ta_verify"))
+            ta = User.objects.get(email="ta_helper@example.com")
+            self.assertFalse(ta.is_active)
+            self.assertEqual(ta.role, User.Role.TA)
+            otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+            ok = self.client.post(reverse("accounts:register_ta_verify"), {"otp_code": otp_code})
+            self.assertRedirects(ok, reverse("reviews:dashboard"))
+            ta.refresh_from_db()
+            self.assertTrue(ta.is_active)
+
+            # TA sees ALL papers (Active & Approved tabs) across all students
+            active_dash = self.client.get(reverse("reviews:dashboard"))
+            self.assertContains(active_dash, "TA Dashboard")
+            self.assertContains(active_dash, "Active Paper One")
+            approved_dash = self.client.get(reverse("reviews:dashboard") + "?tab=approved")
+            self.assertContains(approved_dash, "Approved Paper Two")
+
+            # TA can open detail, does NOT see Submit Decision, and can post public & internal comments
+            detail = self.client.get(reverse("reviews:submission_detail", args=[sub1.pk]))
+            self.assertEqual(detail.status_code, 200)
+            self.assertNotContains(detail, "Submit Decision")
+            self.assertContains(detail, "Pin Comment")
+            self.assertContains(detail, "Faculty-only note")
+
+            pub_comment = self.client.post(
+                reverse("reviews:add_comment", args=[sub1.pk]),
+                {"version_number": "1", "page_ref": "p. 1", "body": "TA public feedback.", "is_internal": False},
+            )
+            self.assertRedirects(pub_comment, reverse("reviews:submission_detail", args=[sub1.pk]) + "?v=1")
+            int_comment = self.client.post(
+                reverse("reviews:add_comment", args=[sub1.pk]),
+                {"version_number": "1", "page_ref": "p. 2", "body": "TA internal note.", "is_internal": True},
+            )
+            self.assertRedirects(int_comment, reverse("reviews:submission_detail", args=[sub1.pk]) + "?v=1")
+            self.assertTrue(sub1.comments.filter(author=ta, is_internal=True).exists())
+
+            # TA can create PDF highlight/pin annotation and reply
+            list_url = reverse("reviews:version_annotations_api", args=[sub1.pk, v1.id])
+            ann_resp = self.client.post(
+                list_url,
+                data=json.dumps(
+                    {
+                        "annotation_type": "pin",
+                        "color": "blue",
+                        "page_number": 1,
+                        "rects": [{"x": 0.3, "y": 0.4, "w": 0, "h": 0}],
+                        "body": "TA pinned note.",
+                        "is_internal": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(ann_resp.status_code, 201)
+            ann_id = ann_resp.json()["annotation"]["id"]
+            self.assertTrue(ann_resp.json()["annotation"]["is_internal"])
+
+            reply_resp = self.client.post(
+                reverse("reviews:annotation_reply_api", args=[sub1.pk, ann_id]),
+                data=json.dumps({"body": "Follow-up reply from TA."}),
+                content_type="application/json",
+            )
+            self.assertEqual(reply_resp.status_code, 201)
+
+            # TA does NOT see Delete My Account and is strictly blocked (403) from decisions & admin/student actions
+            self.assertNotContains(self.client.get(reverse("accounts:profile")), "Delete My Account")
+            self.assertEqual(
+                self.client.post(
+                    reverse("reviews:submit_review", args=[sub1.pk]),
+                    {"recommendation": ReviewFeedback.Recommendation.APPROVE},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.post(
+                    reverse("reviews:submit_review", args=[sub1.pk]),
+                    {"recommendation": ReviewFeedback.Recommendation.NEEDS_REVIEW},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(self.client.get(reverse("reviews:assign_reviewers", args=[sub1.pk])).status_code, 403)
+            self.assertEqual(self.client.get(reverse("reviews:submission_create")).status_code, 403)
+            self.assertEqual(self.client.get(reverse("reviews:export_progress_csv")).status_code, 403)
+            self.assertEqual(self.client.post(reverse("accounts:delete_account"), {"password": "Setubandha#2026"}).status_code, 403)
+            self.assertEqual(ReviewFeedback.objects.filter(submission=sub1).count(), 0)
+            self.assertTrue(User.objects.filter(pk=ta.pk).exists())

@@ -118,6 +118,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "accounts.context_processors.admin_invite_links",
             ],
         },
     },
@@ -272,6 +273,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Secret invite token for Faculty / Reviewer self-registration URL
 TEACHER_INVITE_TOKEN = os.environ.get("TEACHER_INVITE_TOKEN", "").strip()
+# Secret invite token for Teaching Assistant (TA) self-registration URL
+TA_INVITE_TOKEN = os.environ.get("TA_INVITE_TOKEN", "").strip()
 
 # Email Configuration:
 # 1. Brevo Transactional API over HTTPS (recommended for Render Free tier — 300 emails/day free)

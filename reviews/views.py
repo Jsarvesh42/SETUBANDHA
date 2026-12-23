@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from accounts.models import User
-from accounts.utils import get_teacher_invite_token
+from accounts.utils import get_ta_invite_token, get_teacher_invite_token
 
 from .converters import generate_pdf_preview, render_docx_to_safe_html
 from .drive_archive import (
@@ -56,7 +56,7 @@ from .notifications import (
 
 
 def _can_view_submission(user, submission):
-    if user.is_coordinator:
+    if user.is_coordinator or user.is_ta:
         return True
     if submission.is_author(user):
         return True
@@ -67,12 +67,12 @@ def _can_view_submission(user, submission):
 
 def _maybe_notify_student_of_comment_update(request, submission, version, is_internal):
     """
-    If a reviewer/admin adds public comments/highlights after Needs Revision is already active,
+    If a reviewer/admin/TA adds public comments/highlights after Needs Revision is already active,
     notify the scholar (throttled to at most once every 60 minutes per submission to avoid spam).
     """
     if is_internal:
         return
-    if not (request.user.is_teacher or request.user.is_coordinator):
+    if not (request.user.is_teacher or request.user.is_coordinator or request.user.is_ta):
         return
     if submission.status != Submission.Status.REVISIONS_REQUESTED:
         return
@@ -178,7 +178,7 @@ def dashboard_view(request):
     type_filter = request.GET.get("type", "").strip()
     needs_action = request.GET.get("needs_action", "").strip() == "1"
     query = request.GET.get("q", "").strip()
-    is_staff_view = user.is_coordinator or user.is_teacher
+    is_staff_view = user.is_coordinator or user.is_teacher or user.is_ta
     active_tab = request.GET.get("tab", "").strip().lower()
     if is_staff_view and status_filter == Submission.Status.APPROVED:
         active_tab = "approved"
@@ -186,7 +186,7 @@ def dashboard_view(request):
     if not is_staff_view or active_tab != "approved":
         active_tab = "active"
 
-    if user.is_coordinator:
+    if user.is_coordinator or user.is_ta:
         base_qs = Submission.objects.select_related("student").prefetch_related(
             "co_authors", "assigned_teachers", "versions", "reviews", "pdf_annotations__author", "comments__author"
         )
@@ -302,9 +302,13 @@ def dashboard_view(request):
         )
 
     teacher_invite_url = ""
+    ta_invite_url = ""
     if user.is_coordinator:
         teacher_invite_url = request.build_absolute_uri(
             reverse("accounts:register_teacher", args=[get_teacher_invite_token()])
+        )
+        ta_invite_url = request.build_absolute_uri(
+            reverse("accounts:register_ta", args=[get_ta_invite_token()])
         )
 
     unread_qs = PortalNotification.objects.filter(recipient=user, is_read=False)
@@ -327,6 +331,7 @@ def dashboard_view(request):
             "is_staff_view": is_staff_view,
             "active_tab": active_tab,
             "teacher_invite_url": teacher_invite_url,
+            "ta_invite_url": ta_invite_url,
             "unread_notifications": unread_notifications,
         },
     )
@@ -425,9 +430,11 @@ def submission_detail_view(request, pk):
             }
         )
 
+    is_editorial_staff = request.user.is_teacher or request.user.is_coordinator or request.user.is_ta
+
     comments_display = []
     for c in submission.comments.all():
-        if c.is_internal and not (request.user.is_teacher or request.user.is_coordinator):
+        if c.is_internal and not is_editorial_staff:
             continue
         if (
             submission.review_visibility == Submission.Visibility.SINGLE_BLIND
@@ -448,9 +455,7 @@ def submission_detail_view(request, pk):
 
     logs_display = []
     for log in submission.activity_logs.all():
-        if log.action.endswith("(Internal)") and not (
-            request.user.is_teacher or request.user.is_coordinator
-        ):
+        if log.action.endswith("(Internal)") and not is_editorial_staff:
             continue
         actor_label = _author_label_for(submission, log.actor, request.user) if log.actor else ""
         logs_display.append({"log": log, "actor_label": actor_label})
@@ -494,7 +499,7 @@ def submission_detail_view(request, pk):
     docx_html = ""
     if active_version:
         ann_qs = PdfAnnotation.objects.filter(submission=submission, version=active_version)
-        if not (request.user.is_teacher or request.user.is_coordinator):
+        if not is_editorial_staff:
             ann_qs = ann_qs.filter(is_internal=False)
         annotations_count = ann_qs.count()
         if not active_version.has_pdf_preview and active_version.is_docx:
@@ -515,6 +520,7 @@ def submission_detail_view(request, pk):
             "comment_form": SubmissionCommentForm(),
             "review_form": ReviewFeedbackForm(),
             "can_review": can_review,
+            "can_use_faculty_comment_tools": is_editorial_staff,
             "is_finalized": is_finalized,
             "can_upload_revision": can_upload_revision,
             "can_delete_submission": (request.user.id == submission.student_id),
@@ -553,7 +559,7 @@ def add_comment_view(request, pk):
                 comment.version = submission.versions.filter(version_number=version_num).first()
             if not comment.version:
                 comment.version = submission.latest_version
-            if not (request.user.is_teacher or request.user.is_coordinator):
+            if not (request.user.is_teacher or request.user.is_coordinator or request.user.is_ta):
                 comment.is_internal = False
             comment.save()
 
@@ -1088,7 +1094,7 @@ def export_annotated_version_view(request, pk, version_id):
         raise PermissionDenied("You do not have access to this file.")
     version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
     fmt = request.GET.get("format", "pdf").strip().lower()
-    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    is_faculty = request.user.is_teacher or request.user.is_coordinator or request.user.is_ta
 
     ann_qs = (
         PdfAnnotation.objects.filter(submission=submission, version=version)
@@ -1144,7 +1150,7 @@ def version_annotations_api_view(request, pk, version_id):
     if not _can_view_submission(request.user, submission):
         raise PermissionDenied("You do not have access to this submission.")
     version = get_object_or_404(SubmissionVersion, pk=version_id, submission=submission)
-    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    is_faculty = request.user.is_teacher or request.user.is_coordinator or request.user.is_ta
 
     if request.method == "GET":
         qs = (
@@ -1226,7 +1232,7 @@ def annotation_detail_api_view(request, pk, annotation_id):
         pk=annotation_id,
         submission=submission,
     )
-    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    is_faculty = request.user.is_teacher or request.user.is_coordinator or request.user.is_ta
     if ann.is_internal and not is_faculty:
         raise PermissionDenied("You do not have access to this internal note.")
 
@@ -1305,7 +1311,7 @@ def annotation_reply_api_view(request, pk, annotation_id):
         pk=annotation_id,
         submission=submission,
     )
-    is_faculty = request.user.is_teacher or request.user.is_coordinator
+    is_faculty = request.user.is_teacher or request.user.is_coordinator or request.user.is_ta
     if ann.is_internal and not is_faculty:
         raise PermissionDenied("You do not have access to this internal note.")
 

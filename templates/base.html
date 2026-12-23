@@ -187,6 +187,16 @@
             <ul class="dropdown-menu">
               <li><a class="dropdown-item" href="{% url 'accounts:import_students' %}">Import Scholars (CSV)</a></li>
               <li><a class="dropdown-item" href="{% url 'accounts:add_teacher' %}">Add Faculty Reviewer</a></li>
+              {% if admin_ta_invite_url %}
+              <li>
+                <button type="button"
+                        class="dropdown-item"
+                        data-copy-invite-url="{{ admin_ta_invite_url }}"
+                        data-copy-label="Copy this invite-only TA Registration URL:">
+                  Copy TA Invite Link
+                </button>
+              </li>
+              {% endif %}
               <li><a class="dropdown-item" href="{% url 'reviews:export_progress_csv' %}">Export Progress CSV</a></li>
               <li><hr class="dropdown-divider"></li>
               <li><a class="dropdown-item" href="{% url 'admin:index' %}">Django Admin</a></li>
@@ -298,6 +308,25 @@
         if (event.persisted) {
           window.location.reload();
         }
+      });
+
+      // Reusable clipboard copy handler for invite-link menu buttons
+      document.querySelectorAll("[data-copy-invite-url]").forEach(function (btn) {
+        btn.addEventListener("click", async function (e) {
+          e.preventDefault();
+          const url = btn.dataset.copyInviteUrl;
+          const label = btn.dataset.copyLabel || "Copy this invite link:";
+          const orig = btn.textContent;
+          try {
+            await navigator.clipboard.writeText(url);
+            btn.textContent = "Copied!";
+            setTimeout(function () {
+              btn.textContent = orig;
+            }, 2000);
+          } catch (_) {
+            window.prompt(label, url);
+          }
+        });
       });
 
       // Universal Show / Hide toggle for all password fields

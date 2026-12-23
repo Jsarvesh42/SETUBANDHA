@@ -7,6 +7,7 @@
     <h4 class="fw-bold mb-0">
       {% if user.is_coordinator %}Editorial Dashboard
       {% elif user.is_teacher %}Faculty Review Queue
+      {% elif user.is_ta %}TA Dashboard
       {% else %}My Submissions{% endif %}
     </h4>
     <p class="text-muted small mb-0">
@@ -22,6 +23,12 @@
               class="btn btn-outline-dark btn-sm"
               data-invite-url="{{ teacher_invite_url }}">
         Copy Reviewer Invite Link
+      </button>
+      <button type="button"
+              id="copyTaInviteBtn"
+              class="btn btn-outline-dark btn-sm"
+              data-invite-url="{{ ta_invite_url }}">
+        Copy TA Invite Link
       </button>
     {% endif %}
     {% if user.is_student %}
@@ -428,23 +435,27 @@
 {% if user.is_coordinator and teacher_invite_url %}
 <script>
   (function () {
-    const btn = document.getElementById("copyTeacherInviteBtn");
-    if (!btn) return;
-    const url = btn.dataset.inviteUrl;
-    const defaultLabel = btn.textContent;
-    btn.addEventListener("click", async function () {
-      try {
-        await navigator.clipboard.writeText(url);
-        btn.textContent = "Invite Link Copied!";
-        btn.classList.replace("btn-outline-dark", "btn-success");
-        setTimeout(function () {
-          btn.textContent = defaultLabel;
-          btn.classList.replace("btn-success", "btn-outline-dark");
-        }, 2000);
-      } catch (_) {
-        window.prompt("Copy this invite-only Reviewer Registration URL:", url);
-      }
-    });
+    function wireCopyButton(btnId, promptLabel) {
+      const btn = document.getElementById(btnId);
+      if (!btn || !btn.dataset.inviteUrl) return;
+      const url = btn.dataset.inviteUrl;
+      const defaultLabel = btn.textContent;
+      btn.addEventListener("click", async function () {
+        try {
+          await navigator.clipboard.writeText(url);
+          btn.textContent = "Invite Link Copied!";
+          btn.classList.replace("btn-outline-dark", "btn-success");
+          setTimeout(function () {
+            btn.textContent = defaultLabel;
+            btn.classList.replace("btn-success", "btn-outline-dark");
+          }, 2000);
+        } catch (_) {
+          window.prompt(promptLabel, url);
+        }
+      });
+    }
+    wireCopyButton("copyTeacherInviteBtn", "Copy this invite-only Reviewer Registration URL:");
+    wireCopyButton("copyTaInviteBtn", "Copy this invite-only TA Registration URL:");
   })();
 </script>
 {% endif %}

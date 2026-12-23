@@ -16,6 +16,7 @@ class RoleLinkGuardMiddleware:
     ROLE_LABELS = {
         "coordinator": "Coordinator / Admin",
         "teacher": "Faculty Reviewer",
+        "ta": "TA",
         "student": "Scholar",
     }
 
@@ -28,6 +29,7 @@ class RoleLinkGuardMiddleware:
             matches = (
                 (expected == "coordinator" and request.user.is_coordinator)
                 or (expected == "teacher" and request.user.is_teacher)
+                or (expected == "ta" and request.user.is_ta)
                 or (expected == "student" and request.user.is_student)
             )
             if not matches:

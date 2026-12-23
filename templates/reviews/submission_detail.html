@@ -170,8 +170,8 @@
              data-pdf-url="{% url 'reviews:download_version_pdf' submission.pk active_version.id %}"
              data-annotations-api-url="{% url 'reviews:version_annotations_api' submission.pk active_version.id %}"
              data-annotation-detail-base-url="{% url 'reviews:submission_detail' submission.pk %}annotations/"
-             data-can-create-internal="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
-             data-can-pin="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-can-create-internal="{% if can_use_faculty_comment_tools %}true{% else %}false{% endif %}"
+             data-can-pin="{% if can_use_faculty_comment_tools %}true{% else %}false{% endif %}"
              data-csrf-token="{{ csrf_token }}">
 
           <div class="pdf-viewer-shell">
@@ -186,7 +186,7 @@
                 <button type="button" class="btn btn-outline-warning btn-sm py-0 px-2 text-dark" id="pdfAutoHighlightBtn" title="When ON, selecting text highlights it immediately without a popup">
                   Auto-Highlight: Off
                 </button>
-                {% if user.is_teacher or user.is_coordinator %}
+                {% if can_use_faculty_comment_tools %}
                   <button type="button" class="btn btn-outline-dark btn-sm py-0 px-2" id="pdfPinModeBtn" title="Click anywhere on a page to pin a comment to that spot">
                     Pin Comment
                   </button>
@@ -219,8 +219,8 @@
              data-pdf-url=""
              data-annotations-api-url="{% url 'reviews:version_annotations_api' submission.pk active_version.id %}"
              data-annotation-detail-base-url="{% url 'reviews:submission_detail' submission.pk %}annotations/"
-             data-can-create-internal="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
-             data-can-pin="{% if user.is_teacher or user.is_coordinator %}true{% else %}false{% endif %}"
+             data-can-create-internal="{% if can_use_faculty_comment_tools %}true{% else %}false{% endif %}"
+             data-can-pin="{% if can_use_faculty_comment_tools %}true{% else %}false{% endif %}"
              data-csrf-token="{{ csrf_token }}">
 
           <div class="pdf-viewer-shell">
@@ -230,7 +230,7 @@
                 <button type="button" class="btn btn-outline-warning btn-sm py-0 px-2 text-dark" id="pdfAutoHighlightBtn" title="When ON, selecting text highlights it immediately without a popup">
                   Auto-Highlight: Off
                 </button>
-                {% if user.is_teacher or user.is_coordinator %}
+                {% if can_use_faculty_comment_tools %}
                   <button type="button" class="btn btn-outline-dark btn-sm py-0 px-2" id="pdfPinModeBtn" title="Click anywhere on the document to pin a comment to that spot">
                     Pin Comment
                   </button>
@@ -310,7 +310,7 @@
                 {{ comment_form.body }}
               </div>
               <div class="d-flex justify-content-between align-items-center">
-                {% if user.is_teacher or user.is_coordinator %}
+                {% if can_use_faculty_comment_tools %}
                   <div class="form-check small m-0">
                     {{ comment_form.is_internal }}
                     <label class="form-check-label text-muted" for="{{ comment_form.is_internal.id_for_label }}">

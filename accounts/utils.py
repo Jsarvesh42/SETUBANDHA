@@ -28,6 +28,25 @@ def is_valid_teacher_invite_token(token):
     return hmac.compare_digest(str(token), get_teacher_invite_token())
 
 
+def get_ta_invite_token():
+    """Return the configured TA invite token (or a stable HMAC derived from SECRET_KEY)."""
+    configured = getattr(settings, "TA_INVITE_TOKEN", "")
+    if configured:
+        return configured
+    digest = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        b"setubandha-ta-invite-v1",
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:24]
+
+
+def is_valid_ta_invite_token(token):
+    if not token:
+        return False
+    return hmac.compare_digest(str(token), get_ta_invite_token())
+
+
 def send_otp_email(user, otp_code):
     """Send a 6-digit login OTP to the user's registered email address."""
     subject = "Setubandha IKS Journal Portal — Your Login OTP"
@@ -48,8 +67,13 @@ def send_otp_email(user, otp_code):
 
 
 def send_registration_otp_email(user, otp_code):
-    """Send a 6-digit email verification OTP for new scholar or reviewer registration."""
-    role_word = "faculty reviewer" if user.role == User.Role.TEACHER else "scholar"
+    """Send a 6-digit email verification OTP for new scholar, TA, or reviewer registration."""
+    if user.role == User.Role.TEACHER:
+        role_word = "faculty reviewer"
+    elif user.role == User.Role.TA:
+        role_word = "TA"
+    else:
+        role_word = "scholar"
     subject = "Setubandha IKS Journal Portal — Verify Your Email (OTP)"
     message = (
         f"Namaste {user.full_name},\n\n"

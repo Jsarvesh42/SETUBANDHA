@@ -19,12 +19,14 @@ from .forms import (
     StudentCSVImportForm,
     StudentRegistrationForm,
     StyledPasswordChangeForm,
+    TARegistrationForm,
     TeacherCreateForm,
     TeacherRegistrationForm,
 )
 from .models import EmailOTP, User
 from .utils import (
     import_students_from_csv,
+    is_valid_ta_invite_token,
     is_valid_teacher_invite_token,
     send_email_change_otp,
     send_otp_email,
@@ -466,6 +468,145 @@ def register_teacher_resend_otp_view(request):
 
     messages.success(request, f"A new 6-digit verification OTP has been sent to {user.email}.")
     return redirect("accounts:register_teacher_verify")
+
+
+def register_ta_view(request, token):
+    if not is_valid_ta_invite_token(token):
+        raise Http404("Invalid TA invite link.")
+
+    form = TARegistrationForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        if request.user.is_authenticated:
+            logout(request)
+        email = form.cleaned_data["email"]
+        full_name = form.cleaned_data["full_name"].strip()
+        domain = form.cleaned_data.get("department_or_domain", "").strip()
+        password = form.cleaned_data["password1"]
+
+        user = User.objects.filter(email__iexact=email, is_active=False).first()
+        if user:
+            user.full_name = full_name
+            user.department_or_domain = domain
+            user.role = User.Role.TA
+            user.must_set_password = False
+            user.set_password(password)
+            user.save()
+        else:
+            user = User.objects.create_user(
+                email=email,
+                full_name=full_name,
+                password=password,
+                role=User.Role.TA,
+                department_or_domain=domain,
+                is_active=False,
+                must_set_password=False,
+            )
+
+        allowed, wait_seconds = EmailOTP.can_send_new(user)
+        if not allowed:
+            request.session["reg_ta_otp_user_id"] = user.id
+            request.session["reg_ta_token"] = token
+            messages.warning(
+                request,
+                f"A verification code was recently sent. Please wait {wait_seconds} seconds or enter the code from your email.",
+            )
+            return redirect("accounts:register_ta_verify")
+
+        otp, code = EmailOTP.generate_for_user(user)
+        try:
+            send_registration_otp_email(user, code)
+        except Exception as exc:
+            otp.is_used = True
+            otp.save(update_fields=["is_used"])
+            messages.error(request, f"Could not send verification OTP email: {exc}")
+            return render(request, "accounts/register_ta.html", {"form": form, "token": token})
+
+        request.session["reg_ta_otp_user_id"] = user.id
+        request.session["reg_ta_token"] = token
+        messages.success(request, f"We sent a 6-digit verification OTP to {user.email}.")
+        return redirect("accounts:register_ta_verify")
+
+    return render(request, "accounts/register_ta.html", {"form": form, "token": token})
+
+
+def register_ta_verify_otp_view(request):
+    if request.user.is_authenticated:
+        return redirect("reviews:dashboard")
+
+    user_id = request.session.get("reg_ta_otp_user_id")
+    token = request.session.get("reg_ta_token", "")
+    if not user_id or not is_valid_ta_invite_token(token):
+        messages.info(request, "Your TA verification session has expired. Please sign in or reopen your invite link.")
+        return redirect("accounts:login")
+
+    user = User.objects.filter(id=user_id, is_active=False, role=User.Role.TA).first()
+    if not user:
+        request.session.pop("reg_ta_otp_user_id", None)
+        return redirect("accounts:register_ta", token=token)
+
+    form = OTPVerifyForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        code = form.cleaned_data["otp_code"]
+        latest_otp = EmailOTP.objects.filter(user=user, is_used=False).first()
+        if not latest_otp:
+            messages.error(request, "No active verification code found. Please resend a new OTP.")
+            return render(
+                request,
+                "accounts/register_ta_verify.html",
+                {"form": form, "target_email": user.email, "token": token},
+            )
+
+        ok, err = latest_otp.verify(code)
+        if ok:
+            user.is_active = True
+            user.must_set_password = False
+            user.save(update_fields=["is_active", "must_set_password"])
+            request.session.pop("reg_ta_otp_user_id", None)
+            request.session.pop("reg_ta_token", None)
+            login(request, user, backend="accounts.backends.EnrollmentOrEmailBackend")
+            messages.success(request, f"Email verified! Welcome, {user.full_name}.")
+            return redirect("reviews:dashboard")
+
+        messages.error(request, err)
+
+    return render(
+        request,
+        "accounts/register_ta_verify.html",
+        {"form": form, "target_email": user.email, "token": token},
+    )
+
+
+def register_ta_resend_otp_view(request):
+    if request.method != "POST":
+        return redirect("accounts:register_ta_verify")
+
+    user_id = request.session.get("reg_ta_otp_user_id")
+    token = request.session.get("reg_ta_token", "")
+    user = (
+        User.objects.filter(id=user_id, is_active=False, role=User.Role.TA).first()
+        if (user_id and is_valid_ta_invite_token(token))
+        else None
+    )
+    if not user:
+        messages.info(request, "Your TA verification session has expired. Please reopen your invite link.")
+        return redirect("accounts:login")
+
+    allowed, wait_seconds = EmailOTP.can_send_new(user)
+    if not allowed:
+        messages.warning(request, f"Please wait {wait_seconds} seconds before requesting a new OTP.")
+        return redirect("accounts:register_ta_verify")
+
+    otp, code = EmailOTP.generate_for_user(user)
+    try:
+        send_registration_otp_email(user, code)
+    except Exception as exc:
+        otp.is_used = True
+        otp.save(update_fields=["is_used"])
+        messages.error(request, f"Could not send verification OTP email: {exc}")
+        return redirect("accounts:register_ta_verify")
+
+    messages.success(request, f"A new 6-digit verification OTP has been sent to {user.email}.")
+    return redirect("accounts:register_ta_verify")
 
 
 @login_required

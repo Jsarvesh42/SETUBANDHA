@@ -236,6 +236,52 @@ class TeacherRegistrationForm(forms.Form):
         return cleaned
 
 
+class TARegistrationForm(forms.Form):
+    full_name = forms.CharField(
+        label="Full Name",
+        max_length=255,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Full Name"}),
+    )
+    email = forms.EmailField(
+        label="Email Address",
+        widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "ta@example.com"}),
+    )
+    department_or_domain = forms.CharField(
+        label="IKS Domain / Area (Optional)",
+        max_length=150,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., Vedanta, Vyakarana, Ayurveda"}),
+    )
+    password1 = forms.CharField(
+        label="Password",
+        help_text="At least 8 characters; avoid common or all-numeric passwords.",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Create a password"}),
+    )
+    password2 = forms.CharField(
+        label="Confirm Password",
+        widget=forms.PasswordInput(attrs={"class": "form-control", "placeholder": "Re-enter your password"}),
+    )
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip().lower()
+        if User.objects.filter(email__iexact=email, is_active=True).exists():
+            raise forms.ValidationError("An account with this email already exists. Please sign in using Password or Email OTP.")
+        return email
+
+    def clean(self):
+        cleaned = super().clean()
+        p1 = cleaned.get("password1")
+        p2 = cleaned.get("password2")
+        if p1 and p2 and p1 != p2:
+            self.add_error("password2", "Passwords do not match.")
+        elif p1:
+            try:
+                validate_password(p1)
+            except forms.ValidationError as exc:
+                self.add_error("password1", exc)
+        return cleaned
+
+
 class AccountDetailsForm(forms.Form):
     full_name = forms.CharField(
         label="Full Name",
