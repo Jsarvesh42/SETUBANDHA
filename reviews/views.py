@@ -1342,6 +1342,32 @@ def annotation_reply_api_view(request, pk, annotation_id):
     )
 
 
+def _deletable_students_qs():
+    return User.objects.filter(role=User.Role.STUDENT, is_staff=False, is_superuser=False)
+
+
+def _purge_student_accounts(users_qs):
+    users = list(users_qs)
+    if not users:
+        return 0, 0
+    user_ids = [u.id for u in users]
+    owned_subs = Submission.objects.filter(student_id__in=user_ids).count()
+    for ver in SubmissionVersion.objects.filter(submission__student_id__in=user_ids):
+        if ver.pdf_file and ver.pdf_file.name:
+            try:
+                ver.pdf_file.delete(save=False)
+            except Exception:
+                pass
+        if ver.preview_pdf and ver.preview_pdf.name:
+            try:
+                ver.preview_pdf.delete(save=False)
+            except Exception:
+                pass
+    for u in users:
+        u.delete()
+    return len(users), owned_subs
+
+
 @login_required
 def student_tracker_view(request):
     if not (request.user.is_ta or request.user.is_coordinator):
@@ -1422,6 +1448,12 @@ def student_tracker_view(request):
             "primary_status": primary_status,
             "primary_status_label": primary_status_label,
             "status_keys": status_keys,
+            "can_admin_delete": bool(
+                request.user.is_coordinator
+                and stu.role == User.Role.STUDENT
+                and not stu.is_staff
+                and not stu.is_superuser
+            ),
         }
 
     all_rows = []
@@ -1460,6 +1492,7 @@ def student_tracker_view(request):
                     "primary_status": "no_account",
                     "primary_status_label": "No Account Yet",
                     "status_keys": {"no_account"},
+                    "can_admin_delete": False,
                 }
             )
 
@@ -1571,6 +1604,22 @@ def student_tracker_view(request):
     export_params = request.GET.copy()
     export_params.pop("export", None)
 
+    pending_otp_count = 0
+    gmail_students_count = 0
+    gmail_owned_submissions_count = 0
+    combined_cleanup_count = 0
+    combined_owned_submissions_count = 0
+    if request.user.is_coordinator:
+        deletable_qs = _deletable_students_qs()
+        pending_otp_qs = deletable_qs.filter(is_active=False)
+        gmail_qs = deletable_qs.filter(email__iendswith="@gmail.com")
+        combined_qs = deletable_qs.filter(Q(is_active=False) | Q(email__iendswith="@gmail.com"))
+        pending_otp_count = pending_otp_qs.count()
+        gmail_students_count = gmail_qs.count()
+        gmail_owned_submissions_count = Submission.objects.filter(student__in=gmail_qs).count()
+        combined_cleanup_count = combined_qs.count()
+        combined_owned_submissions_count = Submission.objects.filter(student__in=combined_qs).count()
+
     return render(
         request,
         "reviews/student_tracker.html",
@@ -1587,8 +1636,59 @@ def student_tracker_view(request):
             "sort_by": sort_by,
             "query": query,
             "export_query": export_params.urlencode(),
+            "pending_otp_count": pending_otp_count,
+            "gmail_students_count": gmail_students_count,
+            "gmail_owned_submissions_count": gmail_owned_submissions_count,
+            "combined_cleanup_count": combined_cleanup_count,
+            "combined_owned_submissions_count": combined_owned_submissions_count,
         },
     )
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_student_account_admin_view(request, user_id):
+    if not request.user.is_coordinator:
+        raise PermissionDenied("Coordinator access required.")
+    target = get_object_or_404(_deletable_students_qs(), pk=user_id)
+    target_name = target.full_name
+    target_email = target.email
+    _, deleted_subs = _purge_student_accounts(_deletable_students_qs().filter(pk=target.pk))
+    sub_note = f" and {deleted_subs} owned submission(s)" if deleted_subs else ""
+    messages.success(request, f"Deleted student account {target_name} ({target_email}){sub_note}.")
+    return redirect("reviews:student_tracker")
+
+
+@login_required
+@require_http_methods(["POST"])
+def bulk_delete_students_admin_view(request):
+    if not request.user.is_coordinator:
+        raise PermissionDenied("Coordinator access required.")
+    action = (request.POST.get("action") or "").strip()
+    deletable_qs = _deletable_students_qs()
+    if action == "pending_otp":
+        qs = deletable_qs.filter(is_active=False)
+        label = "Pending OTP"
+    elif action == "gmail":
+        qs = deletable_qs.filter(email__iendswith="@gmail.com")
+        label = "@gmail.com"
+    elif action == "pending_otp_and_gmail":
+        qs = deletable_qs.filter(Q(is_active=False) | Q(email__iendswith="@gmail.com"))
+        label = "Pending OTP and @gmail.com"
+    else:
+        messages.error(request, "Invalid cleanup action.")
+        return redirect("reviews:student_tracker")
+
+    deleted_users, deleted_subs = _purge_student_accounts(qs)
+    if deleted_users == 0:
+        messages.info(request, f"No {label} student accounts matched for deletion.")
+    else:
+        sub_note = f" and {deleted_subs} owned submission(s)" if deleted_subs else ""
+        messages.success(
+            request,
+            f"Deleted {deleted_users} {label} student account(s){sub_note}.",
+        )
+    return redirect("reviews:student_tracker")
 
 
 @login_required

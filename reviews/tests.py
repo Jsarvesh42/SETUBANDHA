@@ -1697,3 +1697,128 @@ class ReviewWorkflowTests(TestCase):
         csv_body = csv_resp.content.decode("utf-8-sig")
         self.assertIn("Vyakarana Monograph", csv_body)
         self.assertIn("Hardik Joshi", csv_body)
+
+    def test_admin_bulk_and_single_student_cleanup_pending_otp_and_gmail(self):
+        import os
+
+        from .models import SubmissionVersion
+
+        with override_settings(MEDIA_ROOT=self.media_dir):
+            ta = User.objects.create_user(
+                email="ta_cleanup@gmail.com",
+                full_name="TA Gmail Keep",
+                password="Password#123",
+                role=User.Role.TA,
+                must_set_password=False,
+            )
+            gmail_teacher = User.objects.create_user(
+                email="tea_cleanup@gmail.com",
+                full_name="Teacher Gmail Keep",
+                password="Password#123",
+                role=User.Role.TEACHER,
+                must_set_password=False,
+            )
+            pending_teacher = User.objects.create_user(
+                email="pending_tea@sanskrit.ac.in",
+                full_name="Teacher Inactive Keep",
+                password="Password#123",
+                role=User.Role.TEACHER,
+                is_active=False,
+                must_set_password=False,
+            )
+            pending_student = User.objects.create_user(
+                email="pending@sanskrit.ac.in",
+                full_name="Pending OTP Scholar",
+                password="Password#123",
+                role=User.Role.STUDENT,
+                is_active=False,
+                must_set_password=False,
+            )
+            gmail_student = User.objects.create_user(
+                email="gmail_stu@gmail.com",
+                full_name="Gmail Scholar",
+                password="Password#123",
+                role=User.Role.STUDENT,
+                is_active=True,
+                must_set_password=False,
+            )
+            keep_student = User.objects.create_user(
+                email="keep@sanskrit.ac.in",
+                full_name="Keep Scholar",
+                password="Password#123",
+                role=User.Role.STUDENT,
+                is_active=True,
+                must_set_password=False,
+            )
+
+            owned_sub = Submission.objects.create(student=gmail_student, title="Gmail Owned Paper")
+            owned_ver = SubmissionVersion.objects.create(
+                submission=owned_sub,
+                version_number=1,
+                pdf_file=self._pdf("gmail_owned.pdf"),
+                uploaded_by=gmail_student,
+            )
+            owned_path = owned_ver.pdf_file.path
+            self.assertTrue(os.path.exists(owned_path))
+
+            shared_sub = Submission.objects.create(student=keep_student, title="Shared Paper Keep")
+            shared_sub.co_authors.add(gmail_student)
+
+            tracker_url = reverse("reviews:student_tracker")
+            bulk_url = reverse("reviews:bulk_delete_students_admin")
+            single_url = reverse("reviews:delete_student_account_admin", args=[gmail_student.pk])
+
+            # TA, Teacher, and Student cannot access cleanup endpoints; TA sees no delete UI
+            for denied_user in (ta, self.teacher, self.student):
+                self.client.force_login(denied_user)
+                self.assertEqual(self.client.post(bulk_url, {"action": "pending_otp"}).status_code, 403)
+                self.assertEqual(self.client.post(single_url).status_code, 403)
+
+            self.client.force_login(ta)
+            ta_page = self.client.get(tracker_url)
+            self.assertNotContains(ta_page, "Delete Pending OTP")
+            self.assertNotContains(ta_page, "Delete @gmail.com Students")
+            self.assertNotContains(ta_page, "Admin Account Cleanup")
+
+            # Coordinator sees cleanup controls with accurate counts
+            self.client.force_login(self.coordinator)
+            coord_page = self.client.get(tracker_url)
+            self.assertContains(coord_page, "Admin Account Cleanup")
+            self.assertContains(coord_page, "Delete Pending OTP (1)")
+            self.assertContains(coord_page, "Delete @gmail.com Students (1)")
+            self.assertContains(coord_page, "Delete Both (2)")
+
+            # Bulk delete Pending OTP deletes ONLY inactive student (not inactive teacher)
+            self.client.post(bulk_url, {"action": "pending_otp"})
+            self.assertFalse(User.objects.filter(pk=pending_student.pk).exists())
+            self.assertTrue(User.objects.filter(pk=pending_teacher.pk).exists())
+            self.assertTrue(User.objects.filter(pk=gmail_student.pk).exists())
+
+            # Bulk delete @gmail.com deletes ONLY gmail student + owned file, preserves co-authored paper & gmail staff
+            self.client.post(bulk_url, {"action": "gmail"})
+            self.assertFalse(User.objects.filter(pk=gmail_student.pk).exists())
+            self.assertFalse(Submission.objects.filter(pk=owned_sub.pk).exists())
+            self.assertFalse(os.path.exists(owned_path))
+            shared_sub.refresh_from_db()
+            self.assertEqual(shared_sub.co_authors.count(), 0)
+            self.assertTrue(User.objects.filter(pk=keep_student.pk).exists())
+            self.assertTrue(User.objects.filter(pk=ta.pk).exists())
+            self.assertTrue(User.objects.filter(pk=gmail_teacher.pk).exists())
+
+            # Combined bulk delete removes both on fresh pair
+            p2 = User.objects.create_user(
+                email="p2@sanskrit.ac.in", full_name="P2", password="Password#123", role=User.Role.STUDENT, is_active=False
+            )
+            g2 = User.objects.create_user(
+                email="g2@gmail.com", full_name="G2", password="Password#123", role=User.Role.STUDENT, is_active=True
+            )
+            self.client.post(bulk_url, {"action": "pending_otp_and_gmail"})
+            self.assertFalse(User.objects.filter(pk__in=[p2.pk, g2.pk]).exists())
+
+            # Single delete works for student and returns 404 for non-student (TA/Teacher/Coordinator)
+            self.assertEqual(
+                self.client.post(reverse("reviews:delete_student_account_admin", args=[ta.pk])).status_code,
+                404,
+            )
+            self.client.post(reverse("reviews:delete_student_account_admin", args=[keep_student.pk]))
+            self.assertFalse(User.objects.filter(pk=keep_student.pk).exists())

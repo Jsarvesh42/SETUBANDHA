@@ -90,6 +90,68 @@
   {% endif %}
 </div>
 
+{% if user.is_coordinator and pending_otp_count or user.is_coordinator and gmail_students_count %}
+<div class="card border-danger-subtle p-3 mb-3">
+  <div class="d-flex flex-column flex-lg-row justify-content-between align-items-start align-items-lg-center gap-2">
+    <div class="small">
+      <div class="fw-bold text-danger">Admin Account Cleanup</div>
+      <div class="text-muted">
+        Preview matching student accounts first:
+        {% if pending_otp_count %}
+          <a href="{% url 'reviews:student_tracker' %}?status=unverified" class="text-decoration-none">Pending OTP ({{ pending_otp_count }})</a>
+        {% endif %}
+        {% if pending_otp_count and gmail_students_count %} &bull; {% endif %}
+        {% if gmail_students_count %}
+          <a href="{% url 'reviews:student_tracker' %}?q=@gmail.com" class="text-decoration-none">@gmail.com ({{ gmail_students_count }})</a>
+        {% endif %}
+        . Only student accounts are affected; staff, TA, and reviewer accounts are never deleted.
+      </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if pending_otp_count %}
+      <form method="post"
+            action="{% url 'reviews:bulk_delete_students_admin' %}"
+            class="m-0"
+            data-confirm-title="Delete Pending OTP Students"
+            data-confirm="Permanently delete all {{ pending_otp_count }} unverified Pending OTP student account(s)? This cannot be undone."
+            data-confirm-btn="Delete Permanently"
+            data-confirm-danger="true">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="pending_otp">
+        <button type="submit" class="btn btn-outline-danger btn-sm">Delete Pending OTP ({{ pending_otp_count }})</button>
+      </form>
+      {% endif %}
+      {% if gmail_students_count %}
+      <form method="post"
+            action="{% url 'reviews:bulk_delete_students_admin' %}"
+            class="m-0"
+            data-confirm-title="Delete @gmail.com Student Accounts"
+            data-confirm="Permanently delete all {{ gmail_students_count }} @gmail.com student account(s){% if gmail_owned_submissions_count %} and {{ gmail_owned_submissions_count }} owned submission(s){% endif %}? Co-authored papers owned by other scholars are preserved. This cannot be undone."
+            data-confirm-btn="Delete Permanently"
+            data-confirm-danger="true">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="gmail">
+        <button type="submit" class="btn btn-outline-danger btn-sm">Delete @gmail.com Students ({{ gmail_students_count }})</button>
+      </form>
+      {% endif %}
+      {% if pending_otp_count and gmail_students_count %}
+      <form method="post"
+            action="{% url 'reviews:bulk_delete_students_admin' %}"
+            class="m-0"
+            data-confirm-title="Delete Pending OTP & @gmail.com Students"
+            data-confirm="Permanently delete all {{ combined_cleanup_count }} Pending OTP and @gmail.com student account(s){% if combined_owned_submissions_count %} and {{ combined_owned_submissions_count }} owned submission(s){% endif %}? Co-authored papers owned by other scholars are preserved. This cannot be undone."
+            data-confirm-btn="Delete Permanently"
+            data-confirm-danger="true">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="pending_otp_and_gmail">
+        <button type="submit" class="btn btn-danger btn-sm">Delete Both ({{ combined_cleanup_count }})</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <div class="card p-0 overflow-hidden">
   <!-- Filters & Search -->
   <div class="p-3 border-bottom bg-white">
@@ -153,7 +215,10 @@
           <th>Email</th>
           <th>Account</th>
           <th>Submitted Paper(s)</th>
-          <th class="pe-3">Status</th>
+          <th class="{% if not user.is_coordinator %}pe-3{% endif %}">Status</th>
+          {% if user.is_coordinator %}
+            <th class="pe-3 text-end">Actions</th>
+          {% endif %}
         </tr>
       </thead>
       <tbody>
@@ -208,7 +273,7 @@
               <span class="small text-muted">No paper submitted yet</span>
             {% endif %}
           </td>
-          <td class="pe-3">
+          <td class="{% if not user.is_coordinator %}pe-3{% endif %}">
             {% if row.papers %}
               <div class="d-flex flex-column align-items-start gap-2">
                 {% for p in row.papers %}
@@ -235,10 +300,26 @@
               <span class="badge rounded-pill text-bg-warning text-dark">Not Submitted</span>
             {% endif %}
           </td>
+          {% if user.is_coordinator %}
+          <td class="pe-3 text-end">
+            {% if row.can_admin_delete %}
+              <form method="post"
+                    action="{% url 'reviews:delete_student_account_admin' row.user.id %}"
+                    class="m-0"
+                    data-confirm-title="Delete Student Account"
+                    data-confirm="Permanently delete {{ row.full_name }} ({{ row.email }}) and any submissions they created? This cannot be undone."
+                    data-confirm-btn="Delete Permanently"
+                    data-confirm-danger="true">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Delete</button>
+              </form>
+            {% endif %}
+          </td>
+          {% endif %}
         </tr>
         {% empty %}
         <tr>
-          <td colspan="5" class="text-center py-5 text-muted">
+          <td colspan="{% if user.is_coordinator %}6{% else %}5{% endif %}" class="text-center py-5 text-muted">
             No students match the selected filters.
           </td>
         </tr>
@@ -311,6 +392,20 @@
           {% else %}
             <span class="badge rounded-pill text-bg-warning text-dark">Not Submitted</span>
           {% endif %}
+        </div>
+      {% endif %}
+      {% if row.can_admin_delete %}
+        <div class="mt-2">
+          <form method="post"
+                action="{% url 'reviews:delete_student_account_admin' row.user.id %}"
+                class="m-0"
+                data-confirm-title="Delete Student Account"
+                data-confirm="Permanently delete {{ row.full_name }} ({{ row.email }}) and any submissions they created? This cannot be undone."
+                data-confirm-btn="Delete Permanently"
+                data-confirm-danger="true">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-outline-danger btn-sm w-100">Delete Account</button>
+          </form>
         </div>
       {% endif %}
     </div>
