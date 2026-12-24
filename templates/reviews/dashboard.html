@@ -52,6 +52,13 @@
       Approved <span class="badge rounded-pill text-bg-success ms-1">{{ counts.approved }}</span>
     </a>
   </li>
+  {% if user.is_ta or user.is_coordinator %}
+  <li class="nav-item">
+    <a class="nav-link text-muted" href="{% url 'reviews:student_tracker' %}">
+      Student Status Tracker
+    </a>
+  </li>
+  {% endif %}
 </ul>
 {% endif %}
 

@@ -1,0 +1,324 @@
+{% extends "base.html" %}
+{% block title %}Student Submission Tracker — Setubandha Journal Portal{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-3 gap-2">
+  <div>
+    <h4 class="fw-bold mb-0">Student Submission Tracker</h4>
+    <p class="text-muted small mb-0">
+      {{ user.full_name }} &bull; Track account registration, submission status, and submitted papers for every scholar
+    </p>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a href="?{% if export_query %}{{ export_query }}&amp;{% endif %}export=csv" class="btn btn-outline-success btn-sm">
+      Export CSV
+    </a>
+    <a href="{% url 'accounts:profile' %}" class="btn btn-outline-secondary btn-sm">Account Details</a>
+  </div>
+</div>
+
+<!-- Shared 3-Tab Staff Navigation -->
+<ul class="nav nav-tabs mb-3">
+  <li class="nav-item">
+    <a class="nav-link text-muted" href="{% url 'reviews:dashboard' %}">
+      Active Queue <span class="badge rounded-pill text-bg-light border text-dark ms-1">{{ active_queue_count }}</span>
+    </a>
+  </li>
+  <li class="nav-item">
+    <a class="nav-link text-muted" href="{% url 'reviews:dashboard' %}?tab=approved">
+      Approved <span class="badge rounded-pill text-bg-success ms-1">{{ approved_papers_count }}</span>
+    </a>
+  </li>
+  <li class="nav-item">
+    <a class="nav-link active fw-semibold" href="{% url 'reviews:student_tracker' %}">
+      Student Status Tracker <span class="badge rounded-pill text-bg-dark ms-1">{{ counts.total }}</span>
+    </a>
+  </li>
+</ul>
+
+<!-- Clickable KPI Filter Strip -->
+<div class="row g-2 mb-3">
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if not status_filter and not account_filter and not type_filter and not query %}active{% endif %}">
+        <span class="small text-muted">All Students</span>
+        <span class="fw-bold">{{ counts.total }}</span>
+      </div>
+    </a>
+  </div>
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}?status=submitted_any" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if status_filter == 'submitted_any' %}active{% endif %}">
+        <span class="small text-muted">Submitted</span>
+        <span class="fw-bold text-primary">{{ counts.submitted_any }}</span>
+      </div>
+    </a>
+  </div>
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}?status=not_submitted" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if status_filter == 'not_submitted' %}active{% endif %}">
+        <span class="small text-muted">Not Submitted</span>
+        <span class="fw-bold text-warning">{{ counts.not_submitted }}</span>
+      </div>
+    </a>
+  </div>
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}?status=no_account" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if status_filter == 'no_account' %}active{% endif %}">
+        <span class="small text-muted">No Account Yet</span>
+        <span class="fw-bold text-danger">{{ counts.no_account }}</span>
+      </div>
+    </a>
+  </div>
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}?status=approved" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if status_filter == 'approved' %}active{% endif %}">
+        <span class="small text-muted">Approved</span>
+        <span class="fw-bold text-success">{{ counts.approved }}</span>
+      </div>
+    </a>
+  </div>
+  {% if counts.unverified > 0 %}
+  <div class="col-6 col-sm-4 col-lg">
+    <a href="{% url 'reviews:student_tracker' %}?status=unverified" class="text-decoration-none text-reset">
+      <div class="kpi-pill {% if status_filter == 'unverified' %}active{% endif %}">
+        <span class="small text-muted">Pending OTP</span>
+        <span class="fw-bold text-secondary">{{ counts.unverified }}</span>
+      </div>
+    </a>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card p-0 overflow-hidden">
+  <!-- Filters & Search -->
+  <div class="p-3 border-bottom bg-white">
+    <form method="get" class="row g-2 align-items-center">
+      <div class="col-12 col-sm-6 col-lg-auto">
+        <select name="status" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Filter by submission status">
+          <option value="">All Statuses</option>
+          <option value="no_account" {% if status_filter == 'no_account' %}selected{% endif %}>No Account Yet</option>
+          <option value="unverified" {% if status_filter == 'unverified' %}selected{% endif %}>Pending Verification (OTP)</option>
+          <option value="not_submitted" {% if status_filter == 'not_submitted' %}selected{% endif %}>Registered — Not Submitted</option>
+          <option value="submitted_any" {% if status_filter == 'submitted_any' %}selected{% endif %}>Has Submitted (Any)</option>
+          {% for val, label in status_choices %}
+            <option value="{{ val }}" {% if status_filter == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-6 col-sm-6 col-lg-auto">
+        <select name="account" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Filter by account status">
+          <option value="">All Accounts</option>
+          <option value="active" {% if account_filter == 'active' %}selected{% endif %}>Registered</option>
+          <option value="unverified" {% if account_filter == 'unverified' %}selected{% endif %}>Pending OTP</option>
+          <option value="no_account" {% if account_filter == 'no_account' %}selected{% endif %}>No Account Yet</option>
+        </select>
+      </div>
+      <div class="col-6 col-sm-6 col-lg-auto">
+        <select name="type" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Filter by paper type">
+          <option value="">All Paper Types</option>
+          {% for val, label in type_choices %}
+            <option value="{{ val }}" {% if type_filter == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-6 col-sm-6 col-lg-auto">
+        <select name="sort" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Sort students">
+          <option value="name" {% if sort_by != 'status' %}selected{% endif %}>Sort: Name (A–Z)</option>
+          <option value="status" {% if sort_by == 'status' %}selected{% endif %}>Sort: Status</option>
+        </select>
+      </div>
+      <div class="col">
+        <input type="text" name="q" value="{{ query }}" class="form-control form-control-sm"
+               placeholder="Search student name, email, or paper title...">
+      </div>
+      <div class="col-auto d-flex gap-1">
+        <button type="submit" class="btn btn-sm btn-outline-primary">Filter</button>
+        {% if status_filter or account_filter or type_filter or query or sort_by == 'status' %}
+          <a href="{% url 'reviews:student_tracker' %}" class="btn btn-sm btn-outline-secondary">Reset</a>
+        {% endif %}
+      </div>
+    </form>
+    <div class="small text-muted mt-2">
+      Showing <strong>{{ rows|length }}</strong> of <strong>{{ counts.total }}</strong> student{{ counts.total|pluralize }}
+    </div>
+  </div>
+
+  <!-- Desktop / Tablet Table View -->
+  <div class="d-none d-md-block">
+    <table class="table table-hover align-middle mb-0">
+      <thead class="table-light small text-muted text-uppercase">
+        <tr>
+          <th class="ps-3">Student</th>
+          <th>Email</th>
+          <th>Account</th>
+          <th>Submitted Paper(s)</th>
+          <th class="pe-3">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td class="ps-3">
+            <div class="fw-semibold text-dark">{{ row.full_name }}</div>
+            {% if row.enrollment_id %}
+              <div class="text-muted" style="font-size: 0.72rem;"><code>{{ row.enrollment_id }}</code></div>
+            {% endif %}
+          </td>
+          <td class="small">
+            <div>{{ row.email }}</div>
+            {% if row.roster_email %}
+              <div class="text-muted" style="font-size: 0.72rem;">Roster: {{ row.roster_email }}</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if row.account_status == 'active' %}
+              <span class="badge text-bg-success-subtle text-success border border-success-subtle">{{ row.account_label }}</span>
+            {% elif row.account_status == 'unverified' %}
+              <span class="badge text-bg-warning-subtle text-dark border border-warning-subtle">{{ row.account_label }}</span>
+            {% else %}
+              <span class="badge text-bg-danger-subtle text-danger border border-danger-subtle">{{ row.account_label }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if row.papers %}
+              <div class="d-flex flex-column gap-2">
+                {% for p in row.papers %}
+                  {% with sub=p.submission v=p.latest_version %}
+                  <div>
+                    <a href="{% url 'reviews:submission_detail' sub.pk %}" class="fw-medium text-decoration-none text-dark">
+                      {{ sub.title }}
+                    </a>
+                    <div class="d-flex flex-wrap gap-1 mt-1">
+                      {% if v %}
+                        <span class="badge rounded-pill text-bg-light border text-dark" style="font-size: 0.66rem;">v{{ v.version_number }}</span>
+                      {% endif %}
+                      <span class="badge {% if sub.submission_type == 'grantha' %}text-bg-warning-subtle text-dark border border-warning-subtle{% else %}text-bg-light border text-secondary{% endif %}" style="font-size: 0.66rem;">
+                        {{ sub.get_submission_type_display }}
+                      </span>
+                      {% if p.is_coauthor %}
+                        <span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size: 0.66rem;">Co-Author</span>
+                      {% endif %}
+                    </div>
+                  </div>
+                  {% endwith %}
+                {% endfor %}
+              </div>
+            {% else %}
+              <span class="small text-muted">No paper submitted yet</span>
+            {% endif %}
+          </td>
+          <td class="pe-3">
+            {% if row.papers %}
+              <div class="d-flex flex-column align-items-start gap-2">
+                {% for p in row.papers %}
+                  {% with sub=p.submission %}
+                  {% if sub.status == 'approved' %}
+                    <span class="badge rounded-pill text-bg-success">{{ sub.get_status_display }}</span>
+                  {% elif sub.status == 'revisions_requested' %}
+                    <span class="badge rounded-pill text-bg-warning text-dark">{{ sub.get_status_display }}</span>
+                  {% elif sub.status == 'rejected' %}
+                    <span class="badge rounded-pill text-bg-danger">{{ sub.get_status_display }}</span>
+                  {% elif sub.status == 'under_review' %}
+                    <span class="badge rounded-pill text-bg-primary">{{ sub.get_status_display }}</span>
+                  {% else %}
+                    <span class="badge rounded-pill text-bg-secondary">{{ sub.get_status_display }}</span>
+                  {% endif %}
+                  {% endwith %}
+                {% endfor %}
+              </div>
+            {% elif row.primary_status == 'no_account' %}
+              <span class="badge rounded-pill text-bg-danger">No Account Yet</span>
+            {% elif row.primary_status == 'unverified' %}
+              <span class="badge rounded-pill text-bg-secondary">Pending Verification</span>
+            {% else %}
+              <span class="badge rounded-pill text-bg-warning text-dark">Not Submitted</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5" class="text-center py-5 text-muted">
+            No students match the selected filters.
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Mobile Card List View (Zero Horizontal Scroll) -->
+  <div class="d-md-none">
+    {% for row in rows %}
+    <div class="mobile-card-item">
+      <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+        <div>
+          <div class="fw-semibold text-dark">{{ row.full_name }}</div>
+          <div class="small text-muted">{{ row.email }}</div>
+          {% if row.roster_email %}
+            <div class="text-muted" style="font-size: 0.72rem;">Roster: {{ row.roster_email }}</div>
+          {% endif %}
+        </div>
+        {% if row.account_status == 'active' %}
+          <span class="badge text-bg-success-subtle text-success border border-success-subtle">{{ row.account_label }}</span>
+        {% elif row.account_status == 'unverified' %}
+          <span class="badge text-bg-warning-subtle text-dark border border-warning-subtle">{{ row.account_label }}</span>
+        {% else %}
+          <span class="badge text-bg-danger-subtle text-danger border border-danger-subtle">{{ row.account_label }}</span>
+        {% endif %}
+      </div>
+
+      {% if row.papers %}
+        <div class="mt-2 d-flex flex-column gap-2">
+          {% for p in row.papers %}
+            {% with sub=p.submission v=p.latest_version %}
+            <div class="p-2 rounded border bg-light">
+              <div class="d-flex justify-content-between align-items-start gap-2">
+                <a href="{% url 'reviews:submission_detail' sub.pk %}" class="fw-medium small text-decoration-none text-dark">
+                  {{ sub.title }}
+                </a>
+                {% if v %}<span class="badge rounded-pill text-bg-white border text-dark" style="font-size: 0.66rem;">v{{ v.version_number }}</span>{% endif %}
+              </div>
+              <div class="d-flex flex-wrap gap-1 mt-1">
+                {% if sub.status == 'approved' %}
+                  <span class="badge rounded-pill text-bg-success" style="font-size: 0.66rem;">{{ sub.get_status_display }}</span>
+                {% elif sub.status == 'revisions_requested' %}
+                  <span class="badge rounded-pill text-bg-warning text-dark" style="font-size: 0.66rem;">{{ sub.get_status_display }}</span>
+                {% elif sub.status == 'rejected' %}
+                  <span class="badge rounded-pill text-bg-danger" style="font-size: 0.66rem;">{{ sub.get_status_display }}</span>
+                {% elif sub.status == 'under_review' %}
+                  <span class="badge rounded-pill text-bg-primary" style="font-size: 0.66rem;">{{ sub.get_status_display }}</span>
+                {% else %}
+                  <span class="badge rounded-pill text-bg-secondary" style="font-size: 0.66rem;">{{ sub.get_status_display }}</span>
+                {% endif %}
+                <span class="badge {% if sub.submission_type == 'grantha' %}text-bg-warning-subtle text-dark border border-warning-subtle{% else %}text-bg-light border text-secondary{% endif %}" style="font-size: 0.66rem;">
+                  {{ sub.get_submission_type_display }}
+                </span>
+                {% if p.is_coauthor %}
+                  <span class="badge text-bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size: 0.66rem;">Co-Author</span>
+                {% endif %}
+              </div>
+            </div>
+            {% endwith %}
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="mt-2">
+          {% if row.primary_status == 'no_account' %}
+            <span class="badge rounded-pill text-bg-danger">No Account Yet</span>
+          {% elif row.primary_status == 'unverified' %}
+            <span class="badge rounded-pill text-bg-secondary">Pending Verification</span>
+          {% else %}
+            <span class="badge rounded-pill text-bg-warning text-dark">Not Submitted</span>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+    {% empty %}
+    <div class="text-center py-5 px-3 text-muted">
+      No students match the selected filters.
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

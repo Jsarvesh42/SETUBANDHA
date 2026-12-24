@@ -53,6 +53,7 @@ from .notifications import (
     notify_student_upload_confirmed,
     notify_teacher_assigned,
 )
+from .roster import EXPECTED_SCHOLAR_ROSTER, normalize_person_name
 
 
 def _can_view_submission(user, submission):
@@ -1338,6 +1339,255 @@ def annotation_reply_api_view(request, pk, annotation_id):
             "annotation": _serialize_annotation(ann, submission, request.user),
         },
         status=201,
+    )
+
+
+@login_required
+def student_tracker_view(request):
+    if not (request.user.is_ta or request.user.is_coordinator):
+        raise PermissionDenied("Only TAs and coordinators can view the student submission tracker.")
+
+    status_filter = request.GET.get("status", "").strip().lower()
+    account_filter = request.GET.get("account", "").strip().lower()
+    type_filter = request.GET.get("type", "").strip().lower()
+    sort_by = request.GET.get("sort", "name").strip().lower()
+    query = request.GET.get("q", "").strip()
+    want_csv = request.GET.get("export", "").strip().lower() == "csv"
+
+    all_users = list(User.objects.all())
+    users_by_email = {u.email.strip().lower(): u for u in all_users if u.email}
+    students = [u for u in all_users if u.role == User.Role.STUDENT]
+
+    students_by_norm_name = {}
+    for stu in students:
+        key = normalize_person_name(stu.full_name)
+        if key:
+            students_by_norm_name.setdefault(key, []).append(stu)
+
+    all_submissions = list(
+        Submission.objects.select_related("student")
+        .prefetch_related("co_authors", "versions")
+        .order_by("-updated_at")
+    )
+    active_queue_count = sum(1 for s in all_submissions if s.status != Submission.Status.APPROVED)
+    approved_papers_count = sum(1 for s in all_submissions if s.status == Submission.Status.APPROVED)
+
+    papers_by_user_id = {}
+    for sub in all_submissions:
+        versions_list = list(sub.versions.all())
+        latest_ver = versions_list[0] if versions_list else None
+        author_entries = [(sub.student_id, False)]
+        for co in sub.co_authors.all():
+            if co.id != sub.student_id:
+                author_entries.append((co.id, True))
+        for uid, is_co in author_entries:
+            papers_by_user_id.setdefault(uid, []).append(
+                {
+                    "submission": sub,
+                    "latest_version": latest_ver,
+                    "is_coauthor": is_co,
+                }
+            )
+
+    def _build_student_row(stu, roster_email=""):
+        papers = list(papers_by_user_id.get(stu.id, []))
+        if not stu.is_active and not papers:
+            account_status = "unverified"
+            account_label = "Pending OTP"
+            primary_status = "unverified"
+            primary_status_label = "Pending Verification"
+            status_keys = {"unverified"}
+        elif not papers:
+            account_status = "active"
+            account_label = "Registered"
+            primary_status = "not_submitted"
+            primary_status_label = "Not Submitted"
+            status_keys = {"not_submitted"}
+        else:
+            account_status = "active" if stu.is_active else "unverified"
+            account_label = "Registered" if stu.is_active else "Pending OTP"
+            primary_status = papers[0]["submission"].status
+            primary_status_label = papers[0]["submission"].get_status_display()
+            status_keys = {"submitted_any"} | {p["submission"].status for p in papers}
+        return {
+            "user": stu,
+            "full_name": stu.full_name,
+            "email": stu.email,
+            "roster_email": roster_email if (roster_email and roster_email.lower() != stu.email.lower()) else "",
+            "enrollment_id": stu.enrollment_id or "",
+            "batch": stu.batch or "",
+            "account_status": account_status,
+            "account_label": account_label,
+            "papers": papers,
+            "primary_status": primary_status,
+            "primary_status_label": primary_status_label,
+            "status_keys": status_keys,
+        }
+
+    all_rows = []
+    seen_student_ids = set()
+
+    for roster_name, roster_email in EXPECTED_SCHOLAR_ROSTER:
+        email_key = roster_email.strip().lower()
+        matched_user = users_by_email.get(email_key)
+        if matched_user is None:
+            norm = normalize_person_name(roster_name)
+            candidates = [u for u in students_by_norm_name.get(norm, []) if u.id not in seen_student_ids]
+            if len(candidates) == 1:
+                matched_user = candidates[0]
+
+        if matched_user is not None:
+            if matched_user.role != User.Role.STUDENT:
+                # Skip staff/TA/coordinator accounts that appear in the cohort CSV without student submissions
+                if not papers_by_user_id.get(matched_user.id):
+                    continue
+            if matched_user.id in seen_student_ids:
+                continue
+            seen_student_ids.add(matched_user.id)
+            all_rows.append(_build_student_row(matched_user, roster_email=roster_email))
+        else:
+            all_rows.append(
+                {
+                    "user": None,
+                    "full_name": roster_name,
+                    "email": roster_email,
+                    "roster_email": "",
+                    "enrollment_id": "",
+                    "batch": "",
+                    "account_status": "no_account",
+                    "account_label": "No Account Yet",
+                    "papers": [],
+                    "primary_status": "no_account",
+                    "primary_status_label": "No Account Yet",
+                    "status_keys": {"no_account"},
+                }
+            )
+
+    for stu in students:
+        if stu.id not in seen_student_ids:
+            seen_student_ids.add(stu.id)
+            all_rows.append(_build_student_row(stu))
+
+    counts = {
+        "total": len(all_rows),
+        "submitted_any": sum(1 for r in all_rows if r["papers"]),
+        "not_submitted": sum(1 for r in all_rows if r["primary_status"] == "not_submitted"),
+        "no_account": sum(1 for r in all_rows if r["account_status"] == "no_account"),
+        "unverified": sum(1 for r in all_rows if r["account_status"] == "unverified"),
+        "approved": sum(1 for r in all_rows if Submission.Status.APPROVED in r["status_keys"]),
+        "revisions": sum(1 for r in all_rows if Submission.Status.REVISIONS_REQUESTED in r["status_keys"]),
+    }
+
+    valid_types = {c[0] for c in Submission.SubmissionType.choices}
+    if type_filter not in valid_types:
+        type_filter = ""
+
+    filtered_rows = []
+    q_lower = query.lower()
+    for row in all_rows:
+        if account_filter and row["account_status"] != account_filter:
+            continue
+        if status_filter and status_filter not in row["status_keys"]:
+            continue
+
+        papers_for_row = row["papers"]
+        if type_filter:
+            papers_for_row = [p for p in papers_for_row if p["submission"].submission_type == type_filter]
+            if not papers_for_row:
+                continue
+
+        if q_lower:
+            haystack_parts = [
+                row["full_name"],
+                row["email"],
+                row["roster_email"],
+                row["enrollment_id"],
+                row["batch"],
+            ]
+            for p in papers_for_row:
+                haystack_parts.append(p["submission"].title)
+                haystack_parts.append(p["submission"].iks_domain)
+            if not any(q_lower in (part or "").lower() for part in haystack_parts):
+                continue
+
+        if papers_for_row is not row["papers"]:
+            row = {**row, "papers": papers_for_row}
+        filtered_rows.append(row)
+
+    status_rank = {
+        "no_account": 0,
+        "unverified": 1,
+        "not_submitted": 2,
+        Submission.Status.REVISIONS_REQUESTED: 3,
+        Submission.Status.SUBMITTED: 4,
+        Submission.Status.UNDER_REVIEW: 5,
+        Submission.Status.RESUBMITTED: 6,
+        Submission.Status.APPROVED: 7,
+        Submission.Status.REJECTED: 8,
+    }
+    if sort_by == "status":
+        filtered_rows.sort(key=lambda r: (status_rank.get(r["primary_status"], 99), r["full_name"].lower()))
+    else:
+        sort_by = "name"
+        filtered_rows.sort(key=lambda r: r["full_name"].lower())
+
+    if want_csv:
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="setubandha_student_submission_status.csv"'
+        response.write("\ufeff")
+        writer = csv.writer(response)
+        writer.writerow(
+            [
+                "Student Name",
+                "Email",
+                "Enrollment ID",
+                "Account Status",
+                "Submission Status",
+                "Submitted Paper(s)",
+                "Paper Status(es)",
+            ]
+        )
+        for row in filtered_rows:
+            paper_titles = "; ".join(
+                f"{p['submission'].title}"
+                + (f" (v{p['latest_version'].version_number})" if p["latest_version"] else "")
+                + (" [Co-Author]" if p["is_coauthor"] else "")
+                for p in row["papers"]
+            )
+            paper_statuses = "; ".join(p["submission"].get_status_display() for p in row["papers"])
+            writer.writerow(
+                [
+                    row["full_name"],
+                    row["email"],
+                    row["enrollment_id"],
+                    row["account_label"],
+                    row["primary_status_label"],
+                    paper_titles,
+                    paper_statuses,
+                ]
+            )
+        return response
+
+    export_params = request.GET.copy()
+    export_params.pop("export", None)
+
+    return render(
+        request,
+        "reviews/student_tracker.html",
+        {
+            "rows": filtered_rows,
+            "counts": counts,
+            "active_queue_count": active_queue_count,
+            "approved_papers_count": approved_papers_count,
+            "status_choices": Submission.Status.choices,
+            "type_choices": Submission.SubmissionType.choices,
+            "status_filter": status_filter,
+            "account_filter": account_filter,
+            "type_filter": type_filter,
+            "sort_by": sort_by,
+            "query": query,
+            "export_query": export_params.urlencode(),
+        },
     )
 
 

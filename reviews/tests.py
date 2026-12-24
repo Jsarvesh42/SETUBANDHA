@@ -1601,3 +1601,99 @@ class ReviewWorkflowTests(TestCase):
             s_del = self.client.post(reverse("reviews:delete_comment", args=[sub.pk, stu_comment.pk]))
             self.assertEqual(s_del.status_code, 302)
             self.assertEqual(SubmissionComment.objects.count(), 0)
+
+    def test_ta_student_submission_tracker_roster_filters_and_permissions(self):
+        ta = User.objects.create_user(
+            email="ta_tracker@sanskrit.ac.in",
+            full_name="TA Tracker",
+            password="Password#123",
+            role=User.Role.TA,
+            must_set_password=False,
+        )
+        # Roster student who registered with their exact roster email (no paper yet)
+        amritha = User.objects.create_user(
+            email="amritha.csu@sanskrit.ac.in",
+            full_name="Amritha R",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        # Roster student who registered with a personal email matching their name
+        hardik = User.objects.create_user(
+            email="hardik.personal@gmail.com",
+            full_name="Hardik Joshi",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        # Co-author student on Hardik's paper
+        coauthor = User.objects.create_user(
+            email="bibekpaudel@sanskrit.ac.in",
+            full_name="Bibek Paudel",
+            password="Password#123",
+            role=User.Role.STUDENT,
+            must_set_password=False,
+        )
+        sub = Submission.objects.create(
+            student=hardik,
+            title="Vyakarana Monograph",
+            submission_type=Submission.SubmissionType.GRANTHA,
+            status=Submission.Status.UNDER_REVIEW,
+        )
+        sub.co_authors.add(coauthor)
+
+        url = reverse("reviews:student_tracker")
+
+        # Student and Teacher are blocked (403)
+        for denied_user in (self.student, self.teacher):
+            self.client.force_login(denied_user)
+            self.assertEqual(self.client.get(url).status_code, 403)
+
+        # Coordinator and TA can access
+        self.client.force_login(self.coordinator)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+        self.client.force_login(ta)
+        dash = self.client.get(reverse("reviews:dashboard"))
+        self.assertContains(dash, url)
+        self.assertContains(dash, "Student Status Tracker")
+
+        tracker = self.client.get(url)
+        self.assertEqual(tracker.status_code, 200)
+        # Unregistered roster student appears as No Account Yet
+        self.assertContains(tracker, "Adarsh Dubey")
+        self.assertContains(tracker, "adarshsamved@sanskrit.ac.in")
+        self.assertContains(tracker, "No Account Yet")
+        # Registered student with no paper appears once (not duplicated as No Account Yet)
+        self.assertEqual(sum(1 for r in tracker.context["rows"] if r["email"] == amritha.email), 1)
+        # Personal-email match avoids duplicate Hardik Joshi row and links submitted paper
+        self.assertEqual(sum(1 for r in tracker.context["rows"] if r["full_name"] == "Hardik Joshi"), 1)
+        self.assertContains(tracker, "hardik.personal@gmail.com")
+        self.assertContains(tracker, "hardikjoshi@sanskrit.ac.in")
+        self.assertContains(tracker, "Vyakarana Monograph")
+        self.assertContains(tracker, reverse("reviews:submission_detail", args=[sub.pk]))
+        self.assertContains(tracker, "Co-Author")
+
+        # Filters work cleanly
+        no_acc = self.client.get(url + "?status=no_account")
+        self.assertContains(no_acc, "Adarsh Dubey")
+        self.assertNotContains(no_acc, "amritha.csu@sanskrit.ac.in")
+        self.assertNotContains(no_acc, "hardik.personal@gmail.com")
+
+        not_sub = self.client.get(url + "?status=not_submitted")
+        self.assertContains(not_sub, "Amritha R")
+        self.assertNotContains(not_sub, "Adarsh Dubey")
+        self.assertNotContains(not_sub, "Hardik Joshi")
+
+        sub_any = self.client.get(url + "?status=submitted_any&type=grantha&q=Vyakarana")
+        self.assertContains(sub_any, "Hardik Joshi")
+        self.assertContains(sub_any, "Bibek Paudel")
+        self.assertNotContains(sub_any, "Amritha R")
+
+        # CSV export works
+        csv_resp = self.client.get(url + "?status=submitted_any&export=csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertIn("text/csv", csv_resp["Content-Type"])
+        csv_body = csv_resp.content.decode("utf-8-sig")
+        self.assertIn("Vyakarana Monograph", csv_body)
+        self.assertIn("Hardik Joshi", csv_body)

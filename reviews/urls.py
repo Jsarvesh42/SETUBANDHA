@@ -6,6 +6,7 @@ app_name = "reviews"
 
 urlpatterns = [
     path("", views.dashboard_view, name="dashboard"),
+    path("student-tracker/", views.student_tracker_view, name="student_tracker"),
     path("submissions/new/", views.submission_create_view, name="submission_create"),
     path("submissions/<int:pk>/", views.submission_detail_view, name="submission_detail"),
     path("submissions/<int:pk>/comment/", views.add_comment_view, name="add_comment"),
